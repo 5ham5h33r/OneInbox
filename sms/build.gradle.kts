@@ -18,8 +18,8 @@ android {
         applicationId = "com.shamsheer.oneinbox.sms"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-alpha1"
+        versionCode = 2
+        versionName = "0.1.0-alpha2"
         resValue("string", "sms_app_name", "OneInbox SMS")
     }
 

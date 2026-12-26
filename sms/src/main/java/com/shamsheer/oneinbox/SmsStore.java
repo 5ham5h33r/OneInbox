@@ -241,7 +241,12 @@ final class SmsStore {
     }
 
     ChatKey incoming(String address, String body, int sub) {
-        try (Cursor rows = query("type = 1 AND address = ?", new String[]{address}, "_id DESC")) {
+        String alternate = address;
+        // The default SMS app can add or remove the international prefix marker before saving.
+        if (address.matches("\\+?[0-9]{7,15}")) {
+            alternate = address.startsWith("+") ? address.substring(1) : "+" + address;
+        }
+        try (Cursor rows = query("type = 1 AND address IN (?, ?)", new String[]{address, alternate}, "_id DESC")) {
             for (int i = 0; i < 8 && rows.moveToNext(); i++) {
                 ChatKey key = ChatKey.from(rows);
                 if (System.currentTimeMillis() - rows.getLong(4) > 120000) {
