@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="App" parent="android:Theme.DeviceDefault.Light.NoActionBar" />
+    <style name="App" parent="android:Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+    </style>
+    <!-- Shown for a moment while the screens load. Same as bg in engine/web/app.css. -->
+    <color name="window">#FCFCFF</color>
     <color name="icon_back">#0A756F</color>
 </resources>

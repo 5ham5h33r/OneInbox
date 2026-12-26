@@ -16,6 +16,7 @@ import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
+import android.view.HapticFeedbackConstants;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -41,6 +42,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private String address;
     private String openChat;
     private boolean loaded;
+    private volatile String insets = "0,0"; // status bar and navigation bar, in dp
     private ValueCallback<Uri[]> picking;
 
     @Override
@@ -48,9 +50,19 @@ public final class MainActivity extends Activity implements Engine.Listener {
         super.onCreate(state);
         root = new FrameLayout(this);
         setContentView(root);
-        Screens.fit(this, root);
-        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        Screens.dark(this, root, night);
+        Screens.fill(this, root, new Screens.Room() {
+            @Override
+            public void changed(int top, int bottom) {
+                String now = top + "," + bottom;
+                if (!now.equals(insets)) {
+                    insets = now;
+                    if (loaded) {
+                        js("oneInboxInsets(" + now + ")");
+                    }
+                }
+            }
+        });
+        Screens.dark(this, root, Screens.startDark(this));
 
         web = new WebView(this);
         web.setBackgroundColor(0);
@@ -70,6 +82,9 @@ public final class MainActivity extends Activity implements Engine.Listener {
             @Override
             public void onPageFinished(WebView v, String url) {
                 loaded = isEngine(url);
+                if (loaded) {
+                    js("oneInboxInsets(" + insets + ")"); // they may have changed while it loaded
+                }
                 showChat();
             }
         });
@@ -133,6 +148,14 @@ public final class MainActivity extends Activity implements Engine.Listener {
 
     private void js(String code) {
         web.evaluateJavascript(code, null);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        if (loaded) {
+            js("oneInboxNight(" + Screens.night(now) + ")");
+        }
     }
 
     @Override
@@ -225,6 +248,35 @@ public final class MainActivity extends Activity implements Engine.Listener {
                 @Override
                 public void run() {
                     Screens.dark(MainActivity.this, root, dark);
+                    Screens.rememberDark(MainActivity.this, dark);
+                }
+            });
+        }
+
+        /** The look to use until the settings have loaded. */
+        @JavascriptInterface
+        public boolean lastDark() {
+            return Screens.startDark(MainActivity.this);
+        }
+
+        /** Whether the phone is in dark mode. */
+        @JavascriptInterface
+        public boolean night() {
+            return Screens.night(getResources().getConfiguration());
+        }
+
+        @JavascriptInterface
+        public String insets() {
+            return insets;
+        }
+
+        /** A small tap you can feel. Android leaves it out when touch vibration is off. */
+        @JavascriptInterface
+        public void tick() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 }
             });
         }

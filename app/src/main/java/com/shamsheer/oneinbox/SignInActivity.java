@@ -50,12 +50,13 @@ public final class SignInActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         setContentView(root);
         Screens.fit(this, root);
-        Screens.dark(this, root, false);
+        boolean dark = Screens.startDark(this);
+        Screens.dark(this, root, dark);
 
         where = new TextView(this);
         where.setGravity(Gravity.CENTER_VERTICAL);
         where.setTextSize(15);
-        where.setTextColor(0xFF13212B);
+        where.setTextColor(dark ? 0xFFFAFAFF : 0xFF010102);
         int pad = Math.round(16 * getResources().getDisplayMetrics().density);
         where.setPadding(pad, pad, pad, pad);
         where.setText("accounts.google.com");
