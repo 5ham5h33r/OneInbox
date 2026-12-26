@@ -819,7 +819,9 @@ function attachment(f) {
   } }, icon("file"), h("span", { class: "clip" }, h("b", { class: "clip" }, f.name || "File"), h("small", {}, ["Tap to save", sizeName(f.size)].filter(Boolean).join(" · "))));
 }
 
-let held = false;
+let held = false; // a press and hold just opened something, so lifting the finger isn't a tap on it
+for (const n of ["pointerdown", "keydown"]) document.addEventListener(n, () => { held = false; }, true);
+document.addEventListener("click", (e) => { if (held) { held = false; e.preventDefault(); e.stopPropagation(); } }, true);
 // Press and hold, or right-click. keys is for things that aren't buttons, so Enter can open them too.
 function hold(el, fn, keys) {
   let timer, x, y;
@@ -827,7 +829,7 @@ function hold(el, fn, keys) {
   el.addEventListener("pointerdown", (e) => { held = false; x = e.clientX; y = e.clientY; stop(); timer = setTimeout(() => { held = true; tick(); fn(); }, 420); });
   el.addEventListener("pointermove", (e) => { if (Math.hypot(e.clientX - x, e.clientY - y) > 10) stop(); });
   for (const n of ["pointerup", "pointercancel", "pointerleave"]) el.addEventListener(n, stop);
-  el.addEventListener("contextmenu", (e) => { e.preventDefault(); if (!held) { stop(); held = e.button === 2 ? false : held; fn(); } });
+  el.addEventListener("contextmenu", (e) => { e.preventDefault(); if (!held) { stop(); if (e.pointerType === "touch") { held = true; tick(); } fn(); } });
   if (!keys) return;
   el.tabIndex = 0;
   el.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === el) fn(); });

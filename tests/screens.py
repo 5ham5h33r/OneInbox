@@ -118,7 +118,7 @@ with sync_playwright() as p:
     # reply + react + file
     pg.locator(".msg:not(.me) .bub").first.click(button="right"); W(500); pg.get_by_role("button",name="React with 👍").click(); W(500); chk("reacted",pg.locator(".reacts .mine").count()==1)
     pg.locator(".reacts .mine").click(); W(400); chk("unreacted",pg.locator(".reacts").count()==0)
-    pg.locator(".msg:not(.me) .bub").first.click(button="right"); W(400)
+    x,y=mid(".msg:not(.me) .bub"); touch("touchStart",[(x,y)]); W(600); touch("touchEnd",[]); W(500); chk("finger hold keeps the menu open",pg.get_by_role("menuitem",name="Reply").count()==1 and pg.locator(".extra").count()==0)
     pg.get_by_role("menuitem",name="Reply").click(); W(400); chk("reply strip",pg.locator(".extra").count()==1 and J("document.activeElement.id")=="msg")
     pg.locator("#file").set_input_files({"name":"notes.pdf","mimeType":"application/pdf","buffer":b"x"*250000}); W(200); chk("file strip",pg.locator(".extra").count()==2)
     pg.locator("#msg").fill("see this"); pg.locator(".go").click(); W(300); chk("strips gone",pg.locator(".extra").count()==0); chk("doc",pg.locator(".doc").count()==1); chk("quote",pg.locator(".quote").count()>=1); W(4500)
