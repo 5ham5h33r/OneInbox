@@ -1,5 +1,7 @@
 "use strict";
 // OneInbox screens. All message text goes in through textContent, never as HTML.
+// The inbox stays on the page the whole time; a chat, Settings or New chat slides in over it. Each
+// screen is built once and then updated in place, so scrolling, typing and focus are never lost.
 
 const native = window.Native || null; // the Android side; missing in a desktop browser
 const token = native ? native.token() : new URLSearchParams(location.hash.slice(1)).get("token") || "";
@@ -12,16 +14,24 @@ const KINDS = [
 const KIND_LABEL = { P: "Promotional", S: "Service", T: "Transactional", G: "Government", business: "Business sender" };
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😥", "👎"];
 const ICONS = {
-  back: "M19 12H5M12 19l-7-7 7-7", gear: "M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6", find: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
-  write: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", send: "M5 12h14M12 5l7 7-7 7", clip: "M12 5v14M5 12h14", close: "M6 6l12 12M18 6L6 18",
-  more: "M12 5v.01M12 12v.01M12 19v.01", tag: "M4 12V4h8l8 8-8 8zM8.5 8.5v.01", check: "M5 13l4 4L19 7", plus: "M12 5v14M5 12h14", pin: "M9 4h6l-1 7 3 3H7l3-3zM12 14v6", mute: "M5 9v6h4l5 4V5L9 9zM18 9l4 6M22 9l-4 6",
+  back: "M15 5l-7 7 7 7", gear: "M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5v5M8 14.5v5", find: "M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM20 20l-4.8-4.8",
+  write: "M4.5 19.5h3.8L19 8.8 15.2 5 4.5 15.7zM12.8 7.4l3.8 3.8", send: "M12 19V5M6 11l6-6 6 6", clip: "M12 5v14M5 12h14", close: "M6.5 6.5l11 11M17.5 6.5l-11 11",
+  more: "M12 5.5v.01M12 12v.01M12 18.5v.01", tag: "M4.5 12V4.5H12l7.5 7.5-7.5 7.5zM8.7 8.7v.01", check: "M5.5 12.5l4.2 4.2L18.5 8", plus: "M12 6v12M6 12h12",
+  pin: "M9 4h6l-1 6.5 3 3H7l3-3zM12 13.5V20", mute: "M5 9.5v5h3.5l4.5 4v-13l-4.5 4zM17 10l4 4M21 10l-4 4", sound: "M5 9.5v5h3.5l4.5 4v-13l-4.5 4zM16.5 9a4.5 4.5 0 0 1 0 6",
+  call: "M6.2 4.5h2.6l1.5 4-1.9 1.4a11 11 0 0 0 5.7 5.7l1.4-1.9 4 1.5v2.6a1.7 1.7 0 0 1-1.8 1.7A14.8 14.8 0 0 1 4.5 6.3a1.7 1.7 0 0 1 1.7-1.8z",
+  file: "M7 3.5h6.5L18 8v12.5H7zM13.5 3.5V8H18", person: "M12 11.5a3.7 3.7 0 1 0 0-7.4 3.7 3.7 0 0 0 0 7.4zM5 20c.6-3.6 3.4-5.5 7-5.5s6.4 1.9 7 5.5",
+  both: "M9.5 3h5L19 7.5v9A1.5 1.5 0 0 1 17.5 18H9.5A1.5 1.5 0 0 1 8 16.5v-12A1.5 1.5 0 0 1 9.5 3zM5 7v12.5A1.5 1.5 0 0 0 6.5 21H15",
+  down: "M6 10l6 6 6-6", turn: "M8 10l4 4 4-4", alert: "M12 8v5M12 16v.01M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", all: "M4.5 12.5l3.5 3.5 7-7M12 15l1 1 7-7",
 };
+// Motion, from the design: linear, settle (titles, going back), forward, popup exit, small reveals.
+const EASE = { settle: "cubic-bezier(.22,.25,0,1)", forward: "cubic-bezier(.22,.5,0,1)", exit: "cubic-bezier(.33,0,.67,1)", reveal: "cubic-bezier(.33,0,.4,1)" };
 
 let state = null;       // account, status, SIMs, settings
 let chats = [];
-let view = { name: "inbox" };
 let filter = { sim: "", kind: "all", text: "", finding: false };
-let open = null;        // the chat on screen: {id, messages, cursor, loading, error, replyTo, file, sim}
+let inbox = null;       // the inbox screen: {el, sync, ...}
+let page = null;        // the screen on top of it, if any: {name, el, sync, ...}
+let open = null;        // the chat on screen: {id, messages, cursor, loading, error, replyTo, file, sim, stick}
 let drafts = {};
 let failed = {};        // tmpId -> the form to send again
 let contacts = null;
@@ -43,15 +53,57 @@ function h(tag, props, ...kids) {
   return el;
 }
 
+const NS = "http://www.w3.org/2000/svg";
 function icon(name, cls) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg"), path = document.createElementNS(ns, "path");
+  const svg = document.createElementNS(NS, "svg"), path = document.createElementNS(NS, "path");
   svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
   if (cls) svg.setAttribute("class", cls);
   path.setAttribute("d", ICONS[name]); svg.append(path);
+  if (name === "more") svg.style.strokeWidth = "2.8";
   return svg;
 }
-const iconButton = (name, label, onclick) => h("button", { class: "icon", "aria-label": label, onclick }, icon(name));
+// A SIM card with its number on it, so SIMs never differ by colour alone.
+function simIcon(id) {
+  const svg = icon("file", `sim ${simClass(id)}`), n = document.createElementNS(NS, "text");
+  svg.firstChild.setAttribute("d", "M7 3h7l4.5 4.5v12A1.5 1.5 0 0 1 17 21H7a1.5 1.5 0 0 1-1.5-1.5v-15A1.5 1.5 0 0 1 7 3z");
+  n.setAttribute("x", "12"); n.setAttribute("y", "17"); n.textContent = String(sims().findIndex((s) => s.id === id) + 1);
+  svg.append(n);
+  return svg;
+}
+const iconButton = (name, label, onclick, cls = "") => h("button", { class: `icon ${cls}`, "aria-label": label, onclick }, icon(name, name === "back" ? "turns" : ""));
+
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+// Plays one short animation. With reduced motion on, only fades are kept.
+function play(el, frames, ms, easing = "linear") {
+  if (calm.matches) { if (!frames.opacity) return; frames = { opacity: frames.opacity }; ms = Math.min(ms, 100); }
+  return el.animate(frames, { duration: ms, easing });
+}
+// A light tap you can feel. Android decides whether it is allowed.
+function tick() { if (native && native.tick) native.tick(); else if (!native) navigator.vibrate?.(12); }
+const keepFocus = (el) => { el.addEventListener("mousedown", (e) => e.preventDefault()); return el; }; // so the keyboard stays up
+
+// Makes parent's children match items, reusing every element whose sig is unchanged.
+function patch(parent, items, onNew) {
+  const have = parent.kept || new Map(), next = new Map(), wanted = new Set(items.map((i) => i.key));
+  for (const [k, o] of have) if (!wanted.has(k)) o.el.remove();
+  let at = parent.firstChild;
+  for (const it of items) {
+    const old = have.get(it.key);
+    let el = old && old.sig === it.sig ? old.el : null;
+    if (!el) {
+      el = it.make();
+      if (old) {
+        const f = old.el.contains(document.activeElement);
+        if (at === old.el) at = el;
+        old.el.replaceWith(el);
+        if (f) (el.matches("button") ? el : el.querySelector("button"))?.focus({ preventScroll: true });
+      } else if (onNew) onNew(el, it);
+    }
+    if (el === at) at = at.nextSibling; else parent.insertBefore(el, at);
+    next.set(it.key, { el, sig: it.sig });
+  }
+  parent.kept = next;
+}
 
 async function api(method, path, body) {
   const headers = { "X-OneInbox-Token": token };
@@ -68,9 +120,12 @@ async function api(method, path, body) {
 }
 
 let toastTimer;
+// Keeps the message clear of whatever is at the bottom of this screen.
+const placeToast = () => document.documentElement.style.setProperty("--toast", page ? (page.foot && !page.foot.hidden ? page.foot.offsetHeight + 8 : 20) + "px" : inbox ? "140px" : "20px");
 function toast(text, label, fn) {
   const hide = () => $("toast").classList.remove("on");
-  $("toast").replaceChildren(text, ...(label ? [h("button", { onclick: () => { hide(); fn(); } }, label)] : []));
+  placeToast();
+  $("toast").replaceChildren(h("span", {}, text), ...(label ? [h("button", { onclick: () => { hide(); fn(); } }, label)] : []));
   $("toast").classList.add("on");
   clearTimeout(toastTimer); toastTimer = setTimeout(hide, label ? 5000 : 2800);
 }
@@ -106,76 +161,166 @@ const shortWhen = (t) => (!t ? "" : sameDay(t, Date.now()) ? clock(t) : dayName(
 
 // ---- screens ----
 
-function go(next) {
-  if (view.name === "chat" && next.name !== "chat") { open = null; api("POST", "/api/active", { chatId: "" }).catch(() => {}); }
-  const forward = view.name === "inbox" && next.name !== "inbox";
-  view = next;
-  picked.clear();
-  closeLayer();
-  render();
-  $("app").firstElementChild?.classList.add(forward ? "enter" : "return");
+// The big heading above a list. It follows the finger as the list scrolls, and hands over to the
+// small title in the bar, which sticks to the top.
+function heading(leading, trailing, ...body) {
+  const big = h("h1"), sub = h("p"), small = h("span", { class: "bar-title clip", "aria-hidden": "true" }), fade = h("i", { class: "fade" });
+  const inner = h("div", { class: "hero-in" }, big, sub), hero = h("div", { class: "hero" }, inner);
+  const box = h("div", { class: "scroll" }, hero, h("div", { class: "topbar" }, fade, leading, small, trailing), ...body);
+  let touching = false;
+  const follow = () => {
+    const tall = hero.offsetHeight, top = box.scrollTop, p = tall ? Math.min(1, Math.max(0, top / tall)) : 1;
+    inner.style.opacity = String(Math.max(0, 1 - p * 1.8));
+    inner.style.transform = calm.matches ? "" : `translateY(${p * tall * 0.3}px) scale(${1 - p * 0.18})`;
+    small.style.opacity = String(Math.max(0, (p - 0.6) / 0.4));
+    fade.style.opacity = String(tall ? Math.min(1, Math.max(0, (top - tall + 16) / 16)) : Math.min(1, top / 16));
+  };
+  box.addEventListener("scroll", follow, { passive: true });
+  box.addEventListener("touchstart", () => { touching = true; }, { passive: true });
+  for (const n of ["touchend", "touchcancel"]) box.addEventListener(n, () => { touching = false; }, { passive: true });
+  // Left half way, the heading finishes opening or closing by itself.
+  box.addEventListener("scrollend", () => {
+    const tall = hero.offsetHeight, top = box.scrollTop;
+    if (!touching && top > 1 && top < tall - 1) box.scrollTo({ top: top < tall / 2 ? 0 : tall, behavior: calm.matches ? "auto" : "smooth" });
+  });
+  return {
+    box, hero, follow,
+    title(text, note) {
+      if (big.textContent !== text) big.textContent = small.textContent = text;
+      if (sub.textContent !== (note || "")) sub.textContent = note || "";
+      sub.hidden = !note; hero.classList.toggle("two", !!note);
+    },
+  };
+}
+
+// Moves a screen sideways, starting from wherever it is right now.
+function slide(el, from, to, ms, easing) {
+  const now = el.moving ? new DOMMatrix(getComputedStyle(el).transform).m41 : (from / 100) * el.offsetWidth * way();
+  el.moving?.cancel();
+  if (calm.matches) return;
+  const a = el.moving = el.animate({ transform: [`translateX(${now}px)`, `translateX(${to * way()}%)`] }, { duration: ms, easing });
+  a.onfinish = () => { if (el.moving === a) el.moving = null; };
+}
+const way = () => (getComputedStyle(document.documentElement).direction === "rtl" ? -1 : 1);
+
+let settled = 0;
+function show(next) {
+  closeLayer(true);
+  const old = page, back = !next;
+  if (old && old.name === "chat" && !(next && next.name === "chat")) { open = null; api("POST", "/api/active", { chatId: "" }).catch(() => {}); }
+  page = next;
+  document.body.classList.toggle("under", !!next && next.el.classList.contains("under"));
+  clearTimeout(settled);
+  inbox.el.inert = !back;
+  inbox.el.classList.remove("away");
+  if (next) {
+    $("app").append(next.el);
+    if (old) { old.el.remove(); inbox.el.classList.add("away"); placeToast(); return; }
+    slide(next.el, 100, 0, 450, EASE.forward);
+    slide(inbox.el, 0, -33.3, 450, EASE.forward);
+    play(inbox.el, { opacity: [1, 0] }, 150);
+    // Faded out by now; stays hidden, with its place in the list kept, until you come back.
+    settled = setTimeout(() => inbox.el.classList.add("away"), calm.matches ? 0 : 140);
+  } else if (old) {
+    old.el.inert = true;
+    slide(old.el, 0, 100, 400, EASE.settle);
+    slide(inbox.el, -33.3, 0, 400, EASE.settle);
+    play(inbox.el, { opacity: [0, 1] }, 150);
+    setTimeout(() => old.el.remove(), calm.matches ? 0 : 390);
+    inbox.sync();
+  }
+  placeToast();
 }
 
 // Called by the Android back button. Returns true when there was somewhere to go back to.
 window.oneInboxBack = () => {
-  if ($("layer").firstChild) { closeLayer(); return true; }
-  if (picked.size) { picked.clear(); render(); return true; }
-  if (filter.finding && view.name === "inbox") { filter.finding = false; filter.text = ""; render(); return true; }
+  if (upper) { closeLayer(); return true; }
+  if (page) { show(null); return true; }
+  if (picked.size) { picked.clear(); inbox.sync(); return true; }
+  if (filter.finding) { inbox.search(false); return true; }
   if (state && state.status.code === "pairing") { api("POST", "/api/pair/cancel"); return true; }
-  if (view.name !== "inbox") { go({ name: "inbox" }); return true; }
-  if (filter.kind !== "all" || filter.sim) { filter.kind = "all"; filter.sim = ""; render(); return true; }
+  if (filter.kind !== "all" || filter.sim) { inbox.choose("all", ""); return true; }
   return false;
 };
-window.oneInboxOpen = (id) => { if (state && state.mode) openChat(id); else pendingOpen = id; };
+window.oneInboxOpen = (id) => { if (state && state.mode && chats.length) openChat(id); else pendingOpen = id; };
 window.oneInboxPaused = (paused) => {
   api("POST", "/api/active", { chatId: paused || !open ? "" : open.id }).catch(() => {});
-  if (!paused) { api("POST", "/api/wake").catch(() => {}); if (open) markRead(open.id); }
+  if (!paused) { api("POST", "/api/wake").catch(() => {}); if (open) markRead(open.id); if (page?.name === "settings") page.sync(); }
 };
+// Room for the status bar and navigation bar, in dp.
+window.oneInboxInsets = (top, bottom) => {
+  document.documentElement.style.setProperty("--st", top + "px");
+  document.documentElement.style.setProperty("--sb", bottom + "px");
+  measure();
+};
+let night = native && native.night ? native.night() : null; // what the phone is set to
+window.oneInboxNight = (on) => { night = on; theme(); };
 let pendingOpen = "";
 
-function render() {
-  const app = $("app");
-  const dark = state && state.settings.theme === "dark" || (!state || state.settings.theme === "system") && matchMedia("(prefers-color-scheme: dark)").matches;
+function theme() {
+  const phone = night ?? matchMedia("(prefers-color-scheme: dark)").matches, want = state ? state.settings.theme : native && native.lastDark ? (native.lastDark() ? "dark" : "light") : "system";
+  const dark = want === "dark" || (want === "system" && phone);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   document.documentElement.style.setProperty("--t", String((state ? state.settings.textSize : 100) / 100));
-  if (native) native.setDark(!!dark);
-  if (!state) return;
-  if (!state.mode) { app.replaceChildren(state.status.code === "pairing" ? pairing() : welcome()); return; }
-  if (view.name === "inbox") {
-    const pos = app.querySelector(".rows")?.parentElement.scrollTop, across = app.querySelector(".kinds")?.scrollLeft;
-    app.replaceChildren(inbox());
-    if (pos) app.querySelector(".rows").parentElement.scrollTop = pos;
-    const bar = app.querySelector(".kinds"), on = bar?.querySelector('[aria-pressed="true"]');
-    if (on) {
-      bar.scrollLeft = across || 0;
-      const a = on.getBoundingClientRect(), b = bar.getBoundingClientRect();
-      if (a.left < b.left || a.right > b.right) bar.scrollLeft += a.left - b.left - (b.width - a.width) / 2;
-    }
+  if (native && state) native.setDark(dark);
+}
+
+// Sizes the open heading to the screen: under a third of it, and none at all when it is short.
+let tall = 0, wide = 0;
+function measure() {
+  const root = document.documentElement, was = parseFloat(root.style.getPropertyValue("--hero")) || 0, st = parseFloat(root.style.getPropertyValue("--st")) || 0;
+  const hero = innerHeight <= 480 ? 0 : Math.max(105 + st, Math.round(innerHeight * 0.3) - 72);
+  root.style.setProperty("--hero", hero + "px");
+  for (const p of [inbox, page]) if (p && p.head) {
+    const box = p.head.box; // keep the same rows in place
+    if (hero !== was && box.scrollTop >= was && was) box.scrollTop += hero - was;
+    p.head.follow();
   }
-  else if (view.name === "chat") app.replaceChildren(chatView());
-  else if (view.name === "new") app.replaceChildren(newChat());
-  else app.replaceChildren(settingsView());
+}
+addEventListener("resize", () => {
+  const moved = tall - innerHeight, turned = wide !== innerWidth;
+  tall = innerHeight; wide = innerWidth;
+  measure();
+  if (turned || (upper && upper.anchored)) closeLayer(true);
+  // The keyboard opened or closed: ride along with it instead of jumping.
+  if (!turned && Math.abs(moved) > 120) for (const el of document.querySelectorAll(".page:not(.away) .dock, .write, .log, .box, .new .foot")) play(el, { translate: [`0 ${moved}px`, "0 0"] }, 250, EASE.settle);
+});
+
+function reset() {
+  filter = { sim: "", kind: "all", text: "", finding: false };
+  page = open = inbox = null; drafts = {}; picked.clear(); pictures.clear();
+  closeLayer(true);
+  document.body.classList.remove("under");
+}
+
+function render() {
+  theme();
+  if (!state) return;
+  if (!state.mode) { $("app").replaceChildren(state.status.code === "pairing" ? pairing() : welcome()); return; }
+  if (!inbox) { inbox = makeInbox(); $("app").replaceChildren(inbox.el); }
+  inbox.sync();
+  if (page) page.sync();
 }
 
 function welcome() {
   const problem = state.pairing.error || (state.status.code === "expired" && state.status.note);
-  return h("div", { class: "view" }, h("div", { class: "scroll" }, h("div", { class: "hello" },
-    h("div", { class: "swatch", "aria-hidden": "true" }, h("div", { class: "bub sim1" }, "This one goes out on SIM 1"), h("div", { class: "bub sim2" }, "and this one on SIM 2")),
-    h("h1", {}, "Every text on both SIMs, minus the promotions"),
-    h("p", {}, "OneInbox connects to Google Messages on this phone. Google Messages stays installed and keeps sending and receiving for you."),
+  return h("div", { class: "page" }, h("div", { class: "scroll" }, h("div", { class: "hello" },
+    h("div", { class: "top" }, h("h1", {}, "OneInbox"),
+      h("p", {}, "Every text on both SIMs, minus the promotions."),
+      h("p", {}, "OneInbox connects to Google Messages on this phone. Google Messages stays installed and keeps sending and receiving for you.")),
     problem && h("div", { class: "err", role: "alert" }, problem),
-    h("button", { class: "big", disabled: !native, onclick: () => native.signIn() }, native ? "Sign in with Google" : "Google sign-in works on the phone"),
-    h("button", { class: "big alt", onclick: () => api("POST", "/api/pair/mock").catch(complain("Couldn't start")) }, "Use a mock account"))));
+    h("button", { class: "btn", disabled: !native, onclick: () => native.signIn() }, native ? "Sign in with Google" : "Google sign-in works on the phone"),
+    h("button", { class: "btn alt", onclick: () => api("POST", "/api/pair/mock").catch(complain("Couldn't start")) }, "Use a mock account"))));
 }
 
 function pairing() {
   const emoji = state.pairing.emoji;
-  return h("div", { class: "view" }, h("div", { class: "scroll" }, h("div", { class: "hello" },
-    h("div", { class: "emoji" }, emoji || "…"),
-    h("h1", {}, emoji ? "Pick this emoji in Google Messages" : "Looking for your phone"),
-    h("p", {}, emoji ? "Google Messages is showing a few emoji. Tap the one that matches. If nothing appears, open Google Messages." : "Keep Google Messages installed and this phone online."),
-    emoji && native && h("button", { class: "big", onclick: () => native.openMessages() }, "Open Google Messages"),
-    h("button", { class: "big alt", onclick: () => api("POST", "/api/pair/cancel") }, "Cancel"))));
+  return h("div", { class: "page" }, h("div", { class: "scroll" }, h("div", { class: "hello" },
+    h("div", { class: "top", role: "status" }, emoji ? h("div", { class: "emoji" }, emoji) : h("div", { class: "spin", "aria-hidden": "true" }),
+      h("h1", {}, emoji ? "Pick this emoji in Google Messages" : "Looking for your phone"),
+      h("p", {}, emoji ? "Google Messages is showing a few emoji. Tap the one that matches. If nothing appears, open Google Messages." : "Keep Google Messages installed and this phone online.")),
+    emoji && native && h("button", { class: "btn", onclick: () => native.openMessages() }, "Open Google Messages"),
+    h("button", { class: "btn alt", onclick: () => api("POST", "/api/pair/cancel") }, "Cancel"))));
 }
 
 const NOTES = {
@@ -203,51 +348,125 @@ function visible() {
   });
 }
 
-function inbox() {
-  if (filter.kind.startsWith("own:") && !ownTab(filter.kind)) filter.kind = "all";
-  for (const id of picked) if (!chatOf(id)) picked.delete(id);
-  const list = visible(), unread = list.filter((c) => c.unread).length;
-  const title = filter.finding ? "Search" : filter.kind === "all" ? "All chats" : [...KINDS, ...ownTabs()].find(([k]) => k === filter.kind)[1];
-  return h("div", { class: "view" },
-    h("header", { class: "head" }, h("h1", {}, title), h("span", { class: "count" }, unread && !filter.finding ? `${unread} unread` : ""), iconButton("gear", "Settings", () => go({ name: "settings" }))),
-    statusNote(),
-    h("div", { class: "scroll" }, h("div", { class: "rows" }, rows(list))),
-    picked.size ? pickBar() : dock());
-}
+// ---- inbox ----
 
-function dock() {
-  const bySim = chats.filter((c) => !filter.sim || c.simId === filter.sim), many = sims().length > 1;
-  if (filter.finding) {
-    return h("div", { class: "dock" }, h("div", { class: "find" },
-      h("input", { id: "q", type: "search", placeholder: "Name, number or message", value: filter.text, "aria-label": "Search",
-        oninput: (e) => { filter.text = e.target.value; $("app").querySelector(".rows").replaceChildren(...rows()); } }),
-      iconButton("close", "Close search", () => { filter.finding = false; filter.text = ""; render(); })));
-  }
-  const kinds = [KINDS[0], KINDS[1], ...ownTabs(), ...KINDS.slice(2)].filter(([k]) => k === "all" || k === filter.kind || k.startsWith("own:") || chats.some((c) => c.category === k));
-  return h("div", { class: "dock" },
-    h("div", { class: "kinds", role: "group", "aria-label": "Tabs" }, kinds.map(([k, label]) => {
-      const n = k === "all" ? 0 : bySim.filter((c) => c.unread && inKind(c, k)).length;
-      return h("button", { "aria-pressed": String(filter.kind === k), onclick: () => { filter.kind = k; render(); } }, label, n > 0 && h("span", { class: "n" }, String(n)));
-    }), h("button", { class: "add", "aria-label": "Add a tab", onclick: () => tabSheet([]) }, icon("plus"))),
-    h("div", { class: "reach" },
-      many ? h("div", { class: "sims", role: "group", "aria-label": "SIM" },
-        h("button", { "aria-pressed": String(!filter.sim), onclick: () => { filter.sim = ""; render(); } }, "Both"),
-        sims().map((s) => h("button", { class: simClass(s.id), "aria-pressed": String(filter.sim === s.id), onclick: () => { filter.sim = s.id; render(); } }, s.carrier)))
-        : h("span", { class: "gap" }),
-      iconButton("find", "Search", () => { filter.finding = true; render(); $("q").focus(); }),
-      h("button", { class: "icon new", "aria-label": "New chat", onclick: () => { contacts = null; go({ name: "new", to: [], text: "" }); } }, icon("write"))));
-}
+function makeInbox() {
+  const list = h("div", { class: "rows" }), note = h("div", { class: "stay" });
+  const end = h("div");
+  const head = heading(null, end, note, list);
+  const strip = h("div", { class: "kinds", role: "group", "aria-label": "Tabs" });
+  const tray = h("div", { class: "tray" });
+  const reach = h("div", { class: "reach" }, strip, h("div", { class: "base" }, tray,
+    h("button", { class: "fab", "aria-label": "New chat", onclick: () => { contacts = null; show(newChat()); } }, icon("write"))));
+  const box = h("input", { id: "q", type: "search", enterkeyhint: "search", placeholder: "Name, number or message", "aria-label": "Search", autocomplete: "off",
+    oninput: () => { filter.text = box.value; clear.hidden = !box.value; head.box.scrollTop = 0; self.sync(); } });
+  const clear = keepFocus(iconButton("close", "Clear search", () => { box.value = filter.text = ""; clear.hidden = true; self.sync(); box.focus(); }));
+  const seek = h("div", { class: "tray seek" }, iconButton("back", "Close search", () => self.search(false)), box, clear);
+  const tools = h("div", { class: "tray tools", role: "toolbar", "aria-label": "Selected chats" });
+  const dock = h("div", { class: "dock" }, reach, seek, tools);
+  const el = h("div", { class: "page" }, head.box, dock);
+  const places = new Map(), place = () => filter.kind + "|" + filter.sim;
+  let before = 0, mode = "", simSig = "", kindShown = "", ticked = false;
 
-function pickBar() {
-  const ids = [...picked], list = ids.map(chatOf), done = () => { picked.clear(); render(); };
-  const allMuted = list.every((c) => c.muted), tool = (name, label, fn) => h("button", { onclick: fn }, icon(name), h("span", {}, label));
-  return h("div", { class: "dock picking" },
-    h("div", { class: "picks" }, h("b", {}, `${ids.length} selected`),
-      h("button", { onclick: () => { for (const c of visible()) picked.add(c.id); render(); } }, "Select all"), iconButton("close", "Stop selecting", done)),
-    h("div", { class: "tools" },
-      tool("check", "Mark read", () => { for (const c of list) if (c.unread) markRead(c.id); done(); }),
-      tool("mute", allMuted ? "Unmute" : "Mute", () => { setMuted(ids, !allMuted); done(); }),
-      tool("tag", "Add to tab", () => tabSheet(ids))));
+  const drawEnd = () => {
+    if (picked.size) return end.replaceChildren(h("div", { class: "pill" }, iconButton("close", "Stop selecting", () => { picked.clear(); self.sync(); })));
+    end.replaceChildren(filter.finding ? "" : h("div", { class: "pill" }, iconButton("gear", "Settings", () => show(settingsPage()))));
+  };
+  const drawStrip = () => {
+    const bySim = chats.filter((c) => !filter.sim || c.simId === filter.sim);
+    const kinds = [KINDS[0], KINDS[1], ...ownTabs(), ...KINDS.slice(2)].filter(([k]) => k === "all" || k === filter.kind || k.startsWith("own:") || chats.some((c) => c.category === k));
+    patch(strip, [...kinds.map(([k, label]) => ({ key: k, sig: label, make: () => h("button", { onclick: () => self.choose(k, filter.sim) }, label, h("span", { class: "badge" })) })),
+      { key: "+", sig: "", make: () => h("button", { class: "add", "aria-label": "Add a tab", onclick: () => tabSheet([]) }, icon("plus")) }]);
+    for (const [k, label] of kinds) {
+      const b = strip.kept.get(k).el, n = k === "all" ? 0 : bySim.filter((c) => c.unread && inKind(c, k)).length;
+      b.setAttribute("aria-pressed", String(filter.kind === k));
+      b.setAttribute("aria-label", n ? `${label}, ${n} unread` : label);
+      b.lastChild.hidden = !n; b.lastChild.textContent = String(n);
+    }
+    if (kindShown !== filter.kind) {
+      const first = !kindShown, on = strip.kept.get(filter.kind).el, a = on.getBoundingClientRect(), b = strip.getBoundingClientRect();
+      kindShown = filter.kind;
+      strip.scrollTo({ left: strip.scrollLeft + a.left - b.left - (b.width - a.width) / 2, behavior: first || calm.matches ? "auto" : "smooth" });
+    }
+  };
+  const drawSims = () => {
+    const sig = JSON.stringify(sims()), many = sims().length > 1;
+    if (sig !== simSig) {
+      simSig = sig;
+      const find = () => self.search(true);
+      tray.replaceChildren(...(many ? [h("div", { class: "sims", role: "group", "aria-label": "SIM" },
+        h("button", { "data-sim": "", onclick: () => self.choose(filter.kind, "") }, icon("both"), h("span", {}, "Both")),
+        sims().map((s) => h("button", { class: simClass(s.id), "data-sim": s.id, "aria-label": s.carrier, onclick: () => self.choose(filter.kind, s.id) }, simIcon(s.id), h("span", {}, s.carrier)))),
+        h("button", { class: "look", onclick: find }, icon("find"), h("span", {}, "Search"))] : [h("button", { class: "look only", onclick: find }, icon("find"), h("span", {}, "Search"))]));
+    }
+    for (const b of tray.querySelectorAll("[data-sim]")) b.setAttribute("aria-pressed", String(b.dataset.sim === filter.sim));
+  };
+  const drawTools = () => {
+    const ids = [...picked], some = ids.map(chatOf), done = () => { picked.clear(); self.sync(); };
+    const muted = some.every((c) => c.muted), seen = visible(), all = seen.every((c) => picked.has(c.id));
+    const tool = (name, label, fn, off) => h("button", { onclick: fn, disabled: !!off }, icon(name), h("span", {}, label));
+    tools.replaceChildren(
+      tool("all", all ? "Clear all" : "Select all", () => { if (all) picked.clear(); else for (const c of seen) picked.add(c.id); self.sync(); }),
+      tool("check", "Mark read", () => { for (const c of some) if (c.unread) markRead(c.id); done(); }),
+      tool(muted ? "sound" : "mute", muted ? "Unmute" : "Mute", () => { setMuted(ids, !muted); done(); }),
+      tool("tag", "Add to tab", () => tabSheet(ids)));
+  };
+
+  const self = {
+    el, head,
+    sync() {
+      if (swiping) { later = true; return; }
+      if (filter.kind.startsWith("own:") && !ownTab(filter.kind)) filter.kind = "all";
+      if (filter.sim && !simOf(filter.sim)) filter.sim = "";
+      for (const id of picked) if (!chatOf(id)) picked.delete(id);
+      const now = picked.size ? "pick" : filter.finding ? "find" : "list", shownChats = visible(), unread = shownChats.filter((c) => c.unread).length;
+      const name = filter.kind === "all" ? "All chats" : [...KINDS, ...ownTabs()].find(([k]) => k === filter.kind)[1];
+      head.title(picked.size ? `${picked.size} selected` : filter.finding ? "Search" : name, !picked.size && !filter.finding && unread ? `${unread} unread` : "");
+      if (now !== mode) {
+        const first = !mode;
+        mode = now; drawEnd();
+        reach.hidden = now !== "list"; seek.hidden = now !== "find"; tools.hidden = now !== "pick";
+        el.classList.toggle("picking", now === "pick");
+        if (!first) { play(now === "list" ? reach : now === "find" ? seek : tools, { opacity: [0, 1] }, 150); play(end, { opacity: [0, 1] }, 150); }
+      }
+      const s = statusNote();
+      if (note.textContent !== (s ? s.textContent : "")) note.replaceChildren(...(s ? [s] : []));
+      drawStrip(); drawSims();
+      if (picked.size) drawTools();
+      patch(list, rows(shownChats));
+      // Selecting only touches the ticks, so it stays quick however long the list is.
+      if (picked.size || ticked) for (const b of list.querySelectorAll("[data-chat]")) {
+        const on = picked.has(b.dataset.chat);
+        if (picked.size) b.setAttribute("aria-pressed", String(on)); else b.removeAttribute("aria-pressed");
+        b.classList.toggle("picked", on);
+      }
+      ticked = picked.size > 0;
+      head.follow();
+    },
+    // Each tab and SIM keeps its own place in the list.
+    choose(kind, sim) {
+      const tallNow = head.hero.offsetHeight, top = head.box.scrollTop;
+      if (kind === filter.kind && sim === filter.sim) { head.box.scrollTo({ top: 0, behavior: calm.matches ? "auto" : "smooth" }); return; }
+      places.set(place(), top);
+      filter.kind = kind; filter.sim = sim;
+      self.sync();
+      const was = places.get(place()) || 0;
+      head.box.scrollTop = top >= tallNow ? Math.max(was, tallNow) : Math.min(top, tallNow);
+      head.follow();
+      play(list, { opacity: [0.3, 1] }, 150);
+    },
+    search(on) {
+      if (on) before = head.box.scrollTop;
+      filter.finding = on; filter.text = box.value = ""; clear.hidden = true;
+      head.hero.hidden = on;
+      if (on) picked.clear(); else box.blur();
+      self.sync();
+      head.box.scrollTop = on ? 0 : before;
+      head.follow();
+      if (on) box.focus();
+    },
+  };
+  return self;
 }
 
 function setMuted(ids, on) {
@@ -256,32 +475,28 @@ function setMuted(ids, on) {
   saveSettings({ muted }).then((ok) => ok && toast(ids.length > 1 ? `${ids.length} chats ${on ? "muted" : "unmuted"}` : on ? "Muted" : "Alerts are back on", "Undo", () => saveSettings({ muted: before })));
 }
 
-function section(c) {
-  if (c.pinned) return "Pinned";
-  if (sameDay(c.time, Date.now())) return "Today";
-  if (sameDay(c.time, Date.now() - 864e5)) return "Yesterday";
-  return Date.now() - c.time < 6 * 864e5 ? "This week" : "Earlier";
-}
-
-function rows(list = visible()) {
-  const out = [];
-  let last = "";
-  for (const c of list) {
-    const name = section(c);
-    if (name !== last) out.push(h("h2", { class: "sect" }, name));
-    last = name;
-    out.push(row(c));
-  }
+// What the list holds right now, ready for patch().
+function rows(list) {
+  const picking = picked.size > 0, q = filter.finding ? filter.text.trim() : "";
+  const own = [q, filter.sim, sims().length, state.settings.swipeRight, state.settings.swipeLeft].join("|");
+  const out = list.map((c) => ({ key: c.id, sig: own + shortWhen(c.time) + JSON.stringify(c), make: () => row(c, q) }));
   if (!list.length) {
-    const own = ownTab(filter.kind);
-    out.push(h("div", { class: "empty" }, h("b", {}, filter.text ? "No matches" : "Nothing here"),
-      filter.text ? "Try a different name or number." : own ? "Hold a chat in All, then tap Add to tab." : `No messages here${filter.sim ? " on this SIM" : ""}.`));
+    const tab = ownTab(filter.kind);
+    const [a, b] = q ? ["No matches", "Try a different name or number."] : ["Nothing here", tab ? "Hold a chat in All, then tap Add to tab." : `No messages here${filter.sim ? " on this SIM" : ""}.`];
+    out.push({ key: "~empty", sig: a + b, make: () => h("div", { class: "empty" }, h("b", {}, a), b) });
   }
   const promos = chats.filter((c) => c.category === "P" && (!filter.sim || c.simId === filter.sim)).length;
-  if (promos && filter.kind === "all" && !filter.text && state.settings.hidePromos) {
-    out.push(h("button", { class: "promos", onclick: () => { filter.kind = "P"; render(); } }, `${promos} promotional ${promos === 1 ? "sender" : "senders"} kept out of this list`));
+  if (promos && filter.kind === "all" && !q && !picking && state.settings.hidePromos) {
+    const text = `${promos} promotional ${promos === 1 ? "sender" : "senders"} kept out of this list`;
+    out.push({ key: "~promos", sig: text, make: () => h("button", { class: "promos", onclick: () => { if (filter.finding) inbox.search(false); inbox.choose("P", filter.sim); } }, text) });
   }
   return out;
+}
+
+// Marks where the search matched.
+function marked(text, q) {
+  const i = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  return i < 0 ? text : [text.slice(0, i), h("mark", {}, text.slice(i, i + q.length)), text.slice(i + q.length)];
 }
 
 // Contact pictures load two at a time as they scroll into view, and are kept while the app is open.
@@ -308,9 +523,8 @@ function portrait(p, cls = "") {
 }
 
 function face(c) {
-  if (picked.has(c.id)) return h("div", { class: "face on", "aria-hidden": "true" }, icon("check"));
   if (c.group) return h("div", { class: "face duo", "aria-hidden": "true" }, c.people.slice(0, 2).map((p) => portrait(p)));
-  if (c.category !== "personal") return h("div", { class: "face biz", "aria-hidden": "true" }, c.category === "business" ? "#" : c.category);
+  if (c.category !== "personal") return h("div", { class: "face", "aria-hidden": "true" }, c.category === "business" ? "#" : c.category);
   return h("div", { class: "face", "aria-hidden": "true" }, portrait(c.people[0] || { name: c.name }));
 }
 
@@ -322,34 +536,39 @@ function swipeName(action, c) {
 }
 function call(c) { const n = c.address.replace(/[^\d+]/g, ""); if (native) native.dial(n); else toast(`Would call ${n}`); }
 function doSwipe(action, c) {
+  tick();
   if (action === "read") { markRead(c.id); toast("Marked as read"); }
   else if (action === "mute") setMuted([c.id], !c.muted);
   else if (action === "call") call(c);
 }
 
-function row(c) {
-  const sim = simOf(c.simId), on = picked.has(c.id);
-  const about = [on && "Selected", shown(c), c.unread && "unread", KIND_LABEL[c.category], sims().length > 1 && sim && sim.carrier, c.preview].filter(Boolean).join(", ");
-  const pick = () => { if (on) picked.delete(c.id); else picked.add(c.id); render(); };
-  const b = h("button", { class: `row ${c.unread ? "unread" : ""} ${on ? "picked" : ""}`, "aria-label": about, "data-chat": c.id,
+const SWIPE_ICON = { read: "check", mute: "mute", call: "call" };
+
+function row(c, q) {
+  const sim = simOf(c.simId), many = sims().length > 1;
+  const about = [shown(c), c.unread && "unread", KIND_LABEL[c.category], many && sim && sim.carrier, c.muted && "muted", c.pinned && "pinned", (c.previewFromMe ? "You: " : "") + c.preview, shortWhen(c.time)].filter(Boolean).join(", ");
+  const pick = () => { if (!picked.delete(c.id)) picked.add(c.id); inbox.sync(); };
+  const b = h("button", { class: `row${c.unread ? " unread" : ""}`, "aria-label": about, "data-chat": c.id,
     onclick: () => { if (held || moved) { held = moved = false; return; } if (picked.size) pick(); else openChat(c.id); } },
-    face(c), h("div", { class: "body" },
-      h("div", { class: "line" }, h("span", { class: "name" }, shown(c)), c.muted && icon("mute", "small"), h("span", { class: "when" }, shortWhen(c.time))),
-      h("div", { class: "line" }, h("span", { class: "text" }, (c.previewFromMe ? "You: " : "") + c.preview), c.unread && h("span", { class: "dot" }))));
+    h("span", { class: "tick" }, icon("check")),
+    h("div", { class: "slot" }, face(c)), h("div", { class: "mid" },
+      h("div", { class: "line" }, h("span", { class: "name", dir: "auto" }, marked(shown(c), q)), h("span", { class: "when clip" }, shortWhen(c.time))),
+      h("div", { class: "line" }, h("span", { class: "prev clip", dir: "auto" }, marked((c.previewFromMe ? "You: " : "") + c.preview, q)),
+        h("span", { class: "signs" }, c.muted && icon("mute"), c.pinned && icon("pin"), c.unread && h("span", { class: "dot" }), many && !filter.sim && sim && simIcon(sim.id)))));
   hold(b, pick);
   const right = swipeName(state.settings.swipeRight, c), left = swipeName(state.settings.swipeLeft, c);
-  const wrap = h("div", { class: `swipe ${simClass(c.simId)}` }, h("span", { class: "under r" }, right), h("span", { class: "under l" }, left), b);
-  if (!picked.size) slide(wrap, b, right && (() => doSwipe(state.settings.swipeRight, c)), left && (() => doSwipe(state.settings.swipeLeft, c)));
+  const wrap = h("div", { class: "swipe" }, h("span", { class: "behind r" }, right && [icon(SWIPE_ICON[state.settings.swipeRight]), right]), h("span", { class: "behind l" }, left && [left, icon(SWIPE_ICON[state.settings.swipeLeft])]), b);
+  swipe(wrap, b, right && (() => doSwipe(state.settings.swipeRight, c)), left && (() => doSwipe(state.settings.swipeLeft, c)));
   return wrap;
 }
 
 let moved = false; // the finger slid, so lifting it isn't a tap
-function slide(wrap, el, onRight, onLeft) {
+function swipe(wrap, el, onRight, onLeft) {
   let x = 0, y = 0, dx = 0, id = null, going = false;
   const far = 84;
   el.addEventListener("pointerdown", (e) => { moved = false; if (e.button) return; id = e.pointerId; x = e.clientX; y = e.clientY; dx = 0; going = false; });
   el.addEventListener("pointermove", (e) => {
-    if (e.pointerId !== id || held) return;
+    if (e.pointerId !== id || held || picked.size) return;
     const mx = e.clientX - x, my = e.clientY - y;
     if (!going) {
       if (Math.abs(mx) < 14 || Math.abs(mx) < Math.abs(my) * 1.5) return;
@@ -358,16 +577,19 @@ function slide(wrap, el, onRight, onLeft) {
     dx = Math.max(onLeft ? -150 : 0, Math.min(onRight ? 150 : 0, mx));
     el.style.transform = `translateX(${dx}px)`;
     wrap.dataset.side = dx > 0 ? "r" : dx < 0 ? "l" : "";
-    wrap.classList.toggle("ready", Math.abs(dx) >= far);
+    const ready = Math.abs(dx) >= far;
+    if (ready && !wrap.classList.contains("ready")) tick();
+    wrap.classList.toggle("ready", ready);
   });
   const end = (e) => {
     if (e.pointerId !== id) return;
     id = null;
     if (!going) return;
     going = swiping = false;
-    el.style.transform = ""; wrap.classList.remove("going", "ready");
+    wrap.classList.add("settling"); wrap.classList.remove("going", "ready"); el.style.transform = "";
+    setTimeout(() => { wrap.classList.remove("settling"); wrap.dataset.side = ""; }, 250);
     if (e.type === "pointerup" && Math.abs(dx) >= far) (dx > 0 ? onRight : onLeft)();
-    if (later) { later = false; softRender(); }
+    if (later) { later = false; inbox?.sync(); }
   };
   el.addEventListener("pointerup", end);
   el.addEventListener("pointercancel", end);
@@ -376,9 +598,10 @@ function slide(wrap, el, onRight, onLeft) {
 // ---- one chat ----
 
 function openChat(id) {
-  if (!chatOf(id)) { toast("That chat isn't in the inbox any more"); return; }
-  open = { id, messages: [], cursor: "", loading: true, error: "", replyTo: null, file: null, sim: "" };
-  go({ name: "chat" });
+  const c = chatOf(id);
+  if (!c) { toast("That chat isn't in the inbox any more"); return; }
+  open = { id, messages: [], cursor: "", loading: true, error: "", replyTo: null, file: null, sim: "", stick: true };
+  show(chatPage(c));
   api("POST", "/api/active", { chatId: id }).catch(() => {});
   loadMessages();
   markRead(id);
@@ -390,60 +613,111 @@ async function loadMessages(older) {
   at.loading = true;
   if (!older) paint();
   try {
-    const page = await api("GET", `/api/chats/${encodeURIComponent(at.id)}/messages?cursor=${encodeURIComponent(older ? at.cursor : "")}`);
+    const got = await api("GET", `/api/chats/${encodeURIComponent(at.id)}/messages?cursor=${encodeURIComponent(older ? at.cursor : "")}`);
     if (open !== at) return;
-    const got = new Set(page.messages.map((m) => m.id)), tmp = new Set(page.messages.map((m) => m.tmpId).filter(Boolean));
-    const keep = at.messages.filter((m) => !got.has(m.id) && !(m.tmpId && tmp.has(m.tmpId)));
-    at.messages = [...page.messages, ...keep].sort((a, b) => a.time - b.time);
-    if (older || !at.started) at.cursor = page.cursor;
+    const ids = new Set(got.messages.map((m) => m.id)), tmp = new Set(got.messages.map((m) => m.tmpId).filter(Boolean));
+    const keep = at.messages.filter((m) => !ids.has(m.id) && !(m.tmpId && tmp.has(m.tmpId)));
+    at.messages = [...got.messages, ...keep].sort((a, b) => a.time - b.time);
+    if (older || !at.started) at.cursor = got.cursor;
     at.started = true; at.error = "";
   } catch (e) {
     if (open !== at) return;
     at.error = e.message;
   }
   at.loading = false;
-  paint(older);
+  paint();
 }
 
-function chatView() {
-  const c = chatOf(open.id);
-  if (!c) return h("div");
-  const sim = simOf(c.simId), biz = c.category !== "personal";
-  const sub = c.group ? c.people.map((p) => p.name.split(" ")[0]).join(", ") + " and you"
-    : [biz ? c.name : c.address !== c.name && c.address, KIND_LABEL[c.category], sims().length > 1 && sim && sim.carrier].filter(Boolean).join(" · ");
-  const look = state.settings.looks[c.id] || { color: "", back: "" };
-  const v = h("div", { class: `view ${simClass(c.simId)} ${look.color ? "c-" + look.color : ""}` },
-    h("div", { class: "bar" }, iconButton("back", "Back", () => go({ name: "inbox" })), face(c),
-      h("div", { class: "who" }, h("b", {}, shown(c)), h("span", {}, sub)), iconButton("more", "Chat options", () => chatSheet(c))),
-    statusNote(),
-    h("div", { class: `scroll talk ${look.back ? "b-" + look.back : ""}`, onscroll: (e) => { if (e.target.scrollTop < 120 && open && open.cursor && !open.loading) loadMessages(true); } }, h("div", { class: "log" })),
-    c.readOnly || biz ? h("div", { class: "closed" }, "You can't reply to this sender.") : composer(c));
-  pinch(v.querySelector(".talk"));
-  queueMicrotask(() => paint());
-  return v;
+function chatPage(first) {
+  const id = first.id, me = open;
+  const log = h("div", { class: "log", role: "log" }), box = h("div", { class: "scroll talk" }, log), foot = h("div", { class: "write" });
+  const head = h("div", { class: "head-in" }), note = h("div");
+  const down = h("button", { class: "down", "aria-label": "Go to the latest message", hidden: true, onclick: () => {
+    const far = box.scrollHeight - box.clientHeight * 3;
+    if (box.scrollTop < far) box.scrollTop = far; // skip most of a long way, then glide
+    box.scrollTo({ top: box.scrollHeight, behavior: calm.matches ? "auto" : "smooth" });
+  } }, icon("down"));
+  const el = h("div", { class: "page" }, box, h("div", { class: "head" }, head, note), down, foot);
+  let headSig = "", footSig = "", footParts = null, high = 0;
+  const end = () => { box.scrollTop = box.scrollHeight; };
+
+  box.addEventListener("scroll", () => {
+    if (open !== me) return;
+    const left = box.scrollHeight - box.scrollTop - box.clientHeight;
+    me.stick = left < 80;
+    if (down.hidden !== left < 400) { down.hidden = left < 400; if (!down.hidden) play(down, { opacity: [0, 1] }, 150); }
+    if (box.scrollTop < 120 && me.cursor && !me.loading) loadMessages(true);
+  }, { passive: true });
+  // The keyboard, a rotation or a growing editor changes the room left: keep the same messages in view.
+  new ResizeObserver(() => {
+    const now = box.clientHeight;
+    if (me.stick) end(); else if (high) box.scrollTop += high - now;
+    high = now;
+  }).observe(box);
+  new ResizeObserver(() => { el.style.setProperty("--comp", foot.offsetHeight + "px"); if (me.stick) end(); }).observe(foot);
+  pinch(box);
+
+  const self = {
+    name: "chat", el, box, log, foot, end,
+    sync() {
+      const c = chatOf(id);
+      if (!c || open !== me) return;
+      const sim = simOf(c.simId), biz = c.category !== "personal", many = sims().length > 1;
+      const look = state.settings.looks[c.id] || { color: "", back: "" };
+      el.className = `page ${simClass(c.simId)} ${look.color ? "c-" + look.color : ""} ${look.back ? "b-" + look.back : ""}`;
+      const s = JSON.stringify([c.name, c.people, c.simId, c.category, state.sims]);
+      if (s !== headSig) {
+        headSig = s;
+        const sub = c.group ? c.people.map((p) => p.name.split(" ")[0]).join(", ") + " and you"
+          : [biz ? c.name : c.address !== c.name && c.address, KIND_LABEL[c.category], many && sim && sim.carrier].filter(Boolean).join(" · ");
+        head.replaceChildren(iconButton("back", "Back", () => show(null)), face(c),
+          h("div", { class: "who" }, h("b", { class: "clip", dir: "auto" }, shown(c)), sub && h("span", { class: "clip" }, sub)),
+          ...(callable(c) ? [iconButton("call", "Call", () => call(chatOf(id) || c))] : []),
+          iconButton("more", "Chat options", (e) => chatMenu(chatOf(id) || c, e.currentTarget)));
+      }
+      const n = statusNote();
+      if (note.textContent !== (n ? n.textContent : "")) note.replaceChildren(...(n ? [n] : []));
+      const f = JSON.stringify([c.readOnly || biz, c.protocol]);
+      if (f !== footSig) {
+        footSig = f;
+        footParts = c.readOnly || biz ? null : composer(id);
+        foot.replaceChildren(...(footParts ? footParts.els : [h("div", { class: "closed" }, "You can't reply to this sender.")]));
+      }
+      footParts?.sync(c);
+      paint();
+    },
+  };
+  self.sync();
+  queueMicrotask(() => { if (open === me) self.sync(); });
+  return self;
 }
 
-function paint(older) {
-  const log = $("app").querySelector(".log");
-  if (!log || !open) return;
-  const box = log.parentElement, c = chatOf(open.id);
-  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80, was = box.scrollHeight;
-  const kids = [];
-  if (open.cursor) kids.push(h("div", { class: "sys" }, "Loading earlier messages…"));
-  if (!open.messages.length) kids.push(h("div", { class: "empty" }, open.loading ? "Loading…" : open.error
-    ? [h("b", {}, "Couldn't load messages"), cap(open.error) + ".", h("button", { class: "big alt", onclick: () => loadMessages() }, "Try again")] : "No messages yet. Say hello."));
-  const lastMine = open.messages.findLast((m) => m.fromMe && !m.system);
-  open.messages.forEach((m, i) => {
-    const prev = open.messages[i - 1];
-    if (!prev || !sameDay(prev.time, m.time)) kids.push(h("div", { class: "day" }, dayName(m.time)));
-    if (m.system) { if (m.text) kids.push(h("div", { class: "sys" }, m.text)); return; }
-    const first = !prev || prev.system || prev.fromMe !== m.fromMe || prev.sender !== m.sender || m.time - prev.time > 6e5 || !sameDay(prev.time, m.time);
-    kids.push(bubble(m, c, first, m === lastMine));
+function paint() {
+  if (!open || page?.name !== "chat") return;
+  const { box, log, end } = page, c = chatOf(open.id);
+  if (!c) return;
+  const was = box.scrollHeight, at = box.scrollTop, list = open.messages, items = [];
+  if (open.cursor) items.push({ key: "~more", sig: "", make: () => h("div", { class: "sys" }, "Loading earlier messages…") });
+  if (!list.length) items.push({ key: "~none", sig: open.loading + open.error, make: () => h("div", { class: "empty" }, open.loading ? "Loading…" : open.error
+    ? [h("b", {}, "Couldn't load messages"), cap(open.error) + ".", h("button", { class: "btn alt", onclick: () => loadMessages() }, "Try again")] : "No messages yet. Say hello.") });
+  const lastMine = list.findLast((m) => m.fromMe && !m.system);
+  const joins = (a, b) => a && b && !a.system && !b.system && a.fromMe === b.fromMe && a.sender === b.sender && b.time - a.time <= 6e5 && sameDay(a.time, b.time);
+  list.forEach((m, i) => {
+    const prev = list[i - 1], key = m.tmpId || m.id;
+    if (!prev || !sameDay(prev.time, m.time)) items.push({ key: "~day" + new Date(m.time).toDateString(), sig: dayName(m.time), make: () => h("div", { class: "day" }, dayName(m.time)) });
+    if (m.system) { if (m.text) items.push({ key, sig: m.text, make: () => h("div", { class: "sys", dir: "auto" }, m.text) }); return; }
+    const first = !joins(prev, m), last = !joins(m, list[i + 1]), quoted = m.replyTo && list.find((x) => x.id === m.replyTo);
+    items.push({ key, sig: JSON.stringify([m, first, last, m === lastMine, quoted?.text, c.group, c.protocol]), make: () => bubble(m, first, last, m === lastMine, quoted) });
   });
-  log.replaceChildren(...kids);
-  if (older) box.scrollTop += box.scrollHeight - was;
-  else if (atEnd || !open.painted) box.scrollTop = box.scrollHeight;
-  if (open.messages.length) open.painted = true;
+  const fresh = open.painted;
+  patch(log, items, (el, it) => { if (fresh && open.arrived === it.key) play(el, { opacity: [0, 1] }, 150); });
+  const grew = box.scrollHeight - was;
+  if (open.stick || !fresh) {
+    end();
+    if (fresh && open.arrived && grew > 0 && grew < 400) play(log, { translate: [`0 ${grew}px`, "0 0"] }, 200, EASE.settle);
+  } else if (open.top !== undefined && list[0] && list[0].id !== open.top) box.scrollTop = at + grew; // older messages went in above
+  open.arrived = null;
+  if (list.length) { open.painted = true; open.top = list[0].id; }
 }
 
 // Two fingers change the text size; it is saved when they lift.
@@ -457,31 +731,30 @@ function pinch(el) {
     size = Math.max(80, Math.min(160, Math.round(base * gap(e.touches) / from / 5) * 5));
     document.documentElement.style.setProperty("--t", String(size / 100));
   }, { passive: false });
-  el.addEventListener("touchend", (e) => { if (from && e.touches.length < 2) { from = 0; if (size !== state.settings.textSize) { state.settings.textSize = size; saveSettings({ textSize: size }); toast(`Text size ${size}%`); } } });
+  el.addEventListener("touchend", (e) => { if (from && e.touches.length < 2) { from = 0; if (size !== state.settings.textSize) { saveSettings({ textSize: size }); toast(`Text size ${size}%`); } } });
 }
 
 const STATUS = { sending: "Sending", sent: "Sent", delivered: "Delivered", read: "Read" };
 
-function bubble(m, c, first, last) {
-  const kids = [];
-  const quoted = m.replyTo && open.messages.find((x) => x.id === m.replyTo);
-  if (m.replyTo) kids.push(h("span", { class: "quote" }, quoted ? quoted.text || "Attachment" : "Earlier message"));
+function bubble(m, first, last, lastMine, quoted) {
+  const kids = [], rich = m.media.some((f) => /^(image|video)\//.test(f.mime));
+  if (m.replyTo) kids.push(h("span", { class: "quote", dir: "auto" }, quoted ? quoted.text || "Attachment" : "Earlier message"));
   for (const f of m.media) kids.push(attachment(f));
-  if (m.text) kids.push(h("span", { class: "words" }, linkify(m.text)));
+  if (m.text) kids.push(h("span", { class: "words", dir: "auto" }, linkify(m.text)));
   if (!kids.length) kids.push(h("i", {}, m.statusNote || "Unsupported message"));
-  const bare = m.media.length > 0 && !m.text && !m.replyTo && m.media.every((f) => /^(image|video)\//.test(f.mime));
-  const b = h("div", { class: "bub" + (bare ? " only" : "") + (m.status === "sending" ? " wait" : "") }, kids);
-  hold(b, () => messageSheet(m, c));
-  const code = !m.fromMe && oneTimeCode(m.text);
-  const note = m.status === "failed" ? "Not sent. Tap to try again." : m.fromMe && (last || m.status === "sending") ? STATUS[m.status] : "";
-  const time = m.fromMe && last || (!m.fromMe && first) ? clock(m.time) : "";
-  return h("div", { class: `msg ${m.fromMe ? "me " + simClass(m.simId) : ""} ${first ? "first" : ""}`, "data-id": m.id },
-    c && c.group && !m.fromMe && first && h("div", { class: "from" }, m.sender || "Unknown"), b,
+  const bare = rich && !m.text && !m.replyTo && m.media.every((f) => /^(image|video)\//.test(f.mime));
+  const b = h("div", { class: "bub" + (rich ? " rich" : "") + (bare ? " bare" : "") + (m.status === "sending" ? " wait" : "") }, kids);
+  hold(b, () => messageMenu(m, b), true);
+  const c = chatOf(m.chatId), code = !m.fromMe && oneTimeCode(m.text), bad = m.status === "failed";
+  const note = m.fromMe && !bad && (lastMine || m.status === "sending") ? STATUS[m.status] : "";
+  return h("div", { class: `msg ${m.fromMe ? "me " + simClass(m.simId) : ""} ${first ? "first" : ""} ${last ? "last" : ""}`, "data-id": m.id },
+    c && c.group && !m.fromMe && first && h("div", { class: "from" }, m.sender || "Unknown"),
+    h("div", { class: "beside" }, b, (last || note) && !bad && h("div", { class: "meta" }, note && h("span", {}, note), last && h("span", {}, clock(m.time)))),
     m.reactions.length > 0 && h("div", { class: "reacts" }, m.reactions.map((r) =>
       h("button", { class: r.mine ? "mine" : "", "aria-label": `${r.emoji} from ${r.names.join(", ")}`, onclick: () => react(m, r.emoji, r.mine) }, r.emoji + (r.names.length > 1 ? " " + r.names.length : "")))),
     code && h("button", { class: "code", onclick: () => copy(code, "Code copied") }, `Copy ${code}`),
-    m.statusNote && m.text && h("div", { class: "meta" }, m.statusNote),
-    (note || time) && (m.status === "failed" ? h("button", { class: "meta bad", onclick: () => retry(m) }, note) : h("div", { class: "meta" }, [note, time].filter(Boolean).join(" · "))));
+    m.statusNote && m.text && h("div", { class: "why" }, m.statusNote),
+    bad && h("button", { class: "why bad", onclick: () => retry(m) }, icon("alert"), "Not sent. Tap to try again."));
 }
 
 // Finds a 4 to 8 digit code, but only in messages that say they contain one.
@@ -513,70 +786,104 @@ function blobURL(f) {
   return blobs.get(f.id);
 }
 
+const sizeName = (n) => (!n ? "" : n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`);
+
+// Fits a picture inside 130-228 wide and 104-300 high, keeping its shape and cropping only extremes.
+function fitPicture(el, w, hgt) {
+  const r = w && hgt ? w / hgt : 4 / 3, width = Math.max(130, Math.min(228, 300 * r));
+  el.style.width = width + "px"; el.style.height = Math.max(104, Math.min(300, width / r)) + "px";
+}
+
 function attachment(f) {
   if (/^image\//.test(f.mime)) {
-    const img = h("img", { class: "pic", alt: f.name || "Photo", onload: keepEnd });
-    if (f.width && f.height) { img.width = f.width; img.height = f.height; img.style.aspectRatio = `${f.width} / ${f.height}`; img.style.height = "auto"; }
+    const img = h("img", { class: "pic", alt: f.name || "Photo" });
+    fitPicture(img, f.width, f.height);
+    img.addEventListener("load", () => { if (!f.width) { fitPicture(img, img.naturalWidth, img.naturalHeight); if (open && open.stick && page?.end) page.end(); } });
     blobURL(f).then((u) => { img.src = u; }, () => { img.alt = "Photo couldn't be loaded"; });
-    img.addEventListener("click", () => { if (img.src && !held) { layer(h("div", { class: "photo", onclick: closeLayer }, h("img", { src: img.src, alt: f.name || "Photo" }))); } });
+    img.addEventListener("click", () => { if (img.src && !held) viewer(img.src, f.name || "Photo"); });
     return img;
   }
   if (/^(video|audio)\//.test(f.mime)) {
     const el = h(f.mime.slice(0, 5), { class: "pic", controls: true });
+    if (/^video/.test(f.mime)) fitPicture(el, f.width || 16, f.height || 9);
     blobURL(f).then((u) => { el.src = u; }, () => {});
     return el;
   }
   return h("button", { class: "doc", onclick: async () => {
+    if (held) { held = false; return; }
     try {
       const u = await blobURL(f);
       if (native) { const b = await (await fetch(u)).blob(), r = new FileReader(); r.onload = () => native.saveFile(f.name || "file", f.mime || "application/octet-stream", String(r.result).split(",")[1] || ""); r.readAsDataURL(b); }
       else h("a", { href: u, download: f.name || "file" }).click();
     } catch (e) { complain("Couldn't open the file")(e); }
-  } }, f.name || "File");
-}
-function keepEnd() {
-  const box = $("app").querySelector(".log")?.parentElement;
-  if (box && open && box.scrollHeight - box.scrollTop - box.clientHeight < 400) box.scrollTop = box.scrollHeight;
+  } }, icon("file"), h("span", { class: "clip" }, h("b", { class: "clip" }, f.name || "File"), h("small", {}, ["Tap to save", sizeName(f.size)].filter(Boolean).join(" · "))));
 }
 
 let held = false;
-function hold(el, fn) {
+// Press and hold, or right-click. keys is for things that aren't buttons, so Enter can open them too.
+function hold(el, fn, keys) {
   let timer, x, y;
   const stop = () => clearTimeout(timer);
-  el.addEventListener("pointerdown", (e) => { held = false; x = e.clientX; y = e.clientY; stop(); timer = setTimeout(() => { held = true; navigator.vibrate?.(12); fn(); }, 420); });
+  el.addEventListener("pointerdown", (e) => { held = false; x = e.clientX; y = e.clientY; stop(); timer = setTimeout(() => { held = true; tick(); fn(); }, 420); });
   el.addEventListener("pointermove", (e) => { if (Math.hypot(e.clientX - x, e.clientY - y) > 10) stop(); });
   for (const n of ["pointerup", "pointercancel", "pointerleave"]) el.addEventListener(n, stop);
-  el.addEventListener("contextmenu", (e) => { e.preventDefault(); if (!held) { stop(); fn(); } });
+  el.addEventListener("contextmenu", (e) => { e.preventDefault(); if (!held) { stop(); held = e.button === 2 ? false : held; fn(); } });
+  if (!keys) return;
   el.tabIndex = 0;
   el.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === el) fn(); });
 }
 
-function composer(c) {
-  const chosen = simOf(open.sim || c.simId);
-  const box = h("textarea", { id: "msg", rows: "1", placeholder: c.protocol === "rcs" ? "RCS message" : "Text message", "aria-label": "Message", oninput: () => { drafts[c.id] = box.value; fit(); } });
-  box.value = drafts[c.id] || "";
-  const send = h("button", { class: "icon go", "aria-label": "Send", onclick: () => submit(c) }, icon("send"));
-  const fit = () => { box.style.height = "47px"; box.style.height = Math.min(box.scrollHeight, 140) + "px"; send.disabled = !box.value.trim() && !open.file; };
-  queueMicrotask(fit);
-  // RCS belongs to one SIM, so only SMS chats can switch.
-  const canSwitch = sims().length > 1 && c.protocol === "sms";
-  return h("div", { class: `write ${chosen ? simClass(chosen.id) : ""}` },
-    canSwitch && chosen && h("button", { class: "via", onclick: () => simSheet(c) }, h("i"), "Sending on ", h("u", {}, chosen.carrier)),
-    open.replyTo && h("div", { class: "extra" }, h("span", {}, "Replying to: " + (open.replyTo.text || "attachment")), iconButton("close", "Cancel reply", () => { open.replyTo = null; render(); })),
-    open.file && h("div", { class: "extra" }, h("span", {}, open.file.name), iconButton("close", "Remove file", () => { open.file = null; render(); })),
-    h("div", { class: "in" }, iconButton("clip", "Add a photo or file", () => $("file").click()), box, send));
+function composer(id) {
+  const box = h("textarea", { id: "msg", rows: "1", dir: "auto", "aria-label": "Message", oninput: () => { drafts[id] = box.value; fit(); } });
+  const send = keepFocus(h("button", { class: "go", "aria-label": "Send", onclick: () => submit(id) }, icon("send")));
+  const extra = h("div"), via = h("div");
+  let extraFor = null, viaFor = "";
+  const ready = () => !!box.value.trim() || !!open?.file;
+  const fit = () => {
+    box.style.height = "auto"; box.style.height = Math.max(38, box.scrollHeight) + "px";
+    if (send.disabled === ready()) { send.disabled = !ready(); if (ready()) play(send, { scale: [0.6, 1], opacity: [0, 1] }, 200, EASE.reveal); }
+  };
+  box.value = drafts[id] || "";
+  send.disabled = !ready();
+  requestAnimationFrame(fit);
+  const strip = (title, text, label, fn, pic) => h("div", { class: "extra" }, pic, h("div", {}, h("b", {}, title), h("div", { class: "clip", dir: "auto" }, text)), keepFocus(iconButton("close", label, fn)));
+  return {
+    els: [via, extra, h("div", { class: "in" }, keepFocus(h("button", { class: "clip-on", "aria-label": "Add a photo or file", onclick: () => $("file").click() }, icon("clip"))), h("div", { class: "field" }, box), send)],
+    fit,
+    sync(c) {
+      box.placeholder = c.protocol === "rcs" ? "RCS message" : "Text message";
+      // RCS belongs to one SIM, so only SMS chats can switch.
+      const chosen = simOf(open.sim || c.simId), can = sims().length > 1 && c.protocol === "sms" && chosen, sig = can ? chosen.id + chosen.carrier : "";
+      foot(chosen);
+      if (sig !== viaFor) {
+        viaFor = sig;
+        via.replaceChildren(...(can ? [keepFocus(h("button", { class: "via", onclick: (e) => simMenu(chatOf(id) || c, e.currentTarget) }, simIcon(chosen.id), h("span", {}, "Sending on ", h("b", {}, chosen.carrier)), icon("turn", "turn")))] : []));
+      }
+      const now = open.replyTo || open.file;
+      if (now !== extraFor || (open.replyTo && open.file)) {
+        extraFor = now;
+        const f = open.file, pic = f && /^image\//.test(f.type) && h("img", { src: f.url || (f.url = URL.createObjectURL(f)), alt: "" });
+        extra.replaceChildren(...[
+          open.replyTo && strip(open.replyTo.fromMe ? "Reply to yourself" : `Reply to ${open.replyTo.sender || shown(c)}`, open.replyTo.text || "Attachment", "Cancel reply", () => { open.replyTo = null; page.sync(); }),
+          f && strip(f.name, sizeName(f.size), "Remove file", () => { open.file = null; page.sync(); }, pic)].filter(Boolean));
+        if (now) play(extra, { opacity: [0, 1] }, 150);
+        fit();
+      }
+    },
+  };
+  function foot(sim) { const el = box.closest(".write"); if (el) el.className = `write ${sim ? simClass(sim.id) : ""}`; }
 }
 
 $("file").addEventListener("change", (e) => {
   const f = e.target.files[0]; e.target.value = "";
   if (!f || !open) return;
   if (f.size > 100 * 1024 * 1024) { toast("Files can be up to 100 MB"); return; }
-  open.file = f; render();
+  open.file = f; page.sync();
 });
 
-function submit(c) {
-  const text = $("msg").value;
-  if (!text.trim() && !open.file) return;
+function submit(id) {
+  const c = chatOf(id), text = $("msg").value;
+  if (!c || (!text.trim() && !open.file)) return;
   const tmpId = crypto.randomUUID ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const form = new FormData();
   form.append("tmpId", tmpId);
@@ -586,12 +893,14 @@ function submit(c) {
   if (open.file) form.append("file", open.file, open.file.name);
   const m = { id: tmpId, tmpId, chatId: c.id, time: Date.now(), fromMe: true, sender: "", text: text.trim() ? text : "", status: "sending", media: [], reactions: [], replyTo: open.replyTo?.id || "", protocol: c.protocol, system: false, simId: open.sim || c.simId };
   if (open.file) {
-    m.media = [{ id: tmpId, mime: open.file.type, name: open.file.name }];
+    m.media = [{ id: tmpId, mime: open.file.type, name: open.file.name, size: open.file.size }];
     blobs.set(tmpId, Promise.resolve(URL.createObjectURL(open.file)));
   }
   open.messages.push(m);
-  drafts[c.id] = ""; open.replyTo = null; open.file = null; open.painted = false;
-  render();
+  drafts[c.id] = $("msg").value = ""; open.replyTo = null; open.file = null;
+  open.stick = true; open.arrived = tmpId;
+  $("msg").dispatchEvent(new Event("input"));
+  page.sync();
   $("msg").focus();
   deliver(c.id, m, form);
 }
@@ -616,60 +925,156 @@ function react(m, emoji, remove) {
   api("POST", `/api/chats/${encodeURIComponent(m.chatId)}/react`, { messageId: m.id, emoji, remove }).catch(complain("Couldn't react"));
 }
 
-// ---- sheets ----
+// ---- popups, dialogs and sheets ----
 
-function layer(el) { $("layer").replaceChildren(el); }
-function closeLayer() { $("layer").replaceChildren(); }
-function sheet(cls, ...kids) {
-  layer(h("div", { class: "scrim", onclick: (e) => { if (e.target === e.currentTarget && !held) closeLayer(); held = false; } }, h("div", { class: `sheet ${cls}`, role: "dialog", "aria-modal": "true" }, kids)));
+let upper = null; // the one on screen: {el, leave, from, anchored}
+
+function raise(el, { from, leave, anchored, keep }) {
+  closeLayer(true);
+  const over = h("div", { class: `over${anchored ? "" : " dim"}`, onclick: (e) => { if (e.target === over && !held) closeLayer(); held = false; } }, el);
+  upper = { el: over, leave, from: from || document.activeElement, anchored };
+  $("layer").replaceChildren(over);
+  // While you're typing, focus stays in the box so the keyboard doesn't drop.
+  if (!keep) { $("app").inert = true; el.focus({ preventScroll: true }); }
+  if (!anchored) play(over, { backgroundColor: ["rgba(0,0,0,0)", getComputedStyle(over).backgroundColor] }, 150);
+  over.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { closeLayer(); return; }
+    const all = [...over.querySelectorAll("button:not(:disabled), input")], i = all.indexOf(document.activeElement);
+    const move = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (move && anchored && all.length) { e.preventDefault(); all[(i + move + all.length) % all.length].focus(); }
+    if (e.key === "Tab" && all.length && (e.shiftKey ? i <= 0 : i === all.length - 1)) { e.preventDefault(); all[e.shiftKey ? all.length - 1 : 0].focus(); }
+  });
 }
-const act = (label, fn) => h("button", { class: "act", onclick: () => { closeLayer(); fn(); } }, label);
 
-function messageSheet(m, c) {
-  if (m.status === "sending") return;
-  const mine = m.reactions.find((r) => r.mine)?.emoji, canReact = c && c.category === "personal" && !c.readOnly && m.status !== "failed";
-  sheet(simClass(c?.simId),
-    canReact && h("div", { class: "emojis" }, REACTIONS.map((e) => h("button", { class: e === mine ? "mine" : "", "aria-label": `React with ${e}`, onclick: () => react(m, e, e === mine) }, e))),
-    c && c.protocol === "rcs" && !c.readOnly && m.status !== "failed" && act("Reply", () => { open.replyTo = m; render(); $("msg")?.focus(); }),
-    m.text && act("Copy text", () => copy(m.text)),
-    h("p", {}, `${m.fromMe ? "Sent" : "Received"} ${dayName(m.time).replace(/^(To|Yester)day$/, (d) => d.toLowerCase())} at ${clock(m.time)} by ${m.protocol.toUpperCase()}`));
+function closeLayer(now) {
+  if (!upper) return;
+  const { el, leave, from } = upper;
+  upper = null;
+  $("app").inert = false;
+  if (now || !leave) el.remove();
+  else {
+    el.classList.add("leaving");
+    const ms = leave();
+    if (el.classList.contains("dim")) el.animate({ backgroundColor: [getComputedStyle(el).backgroundColor, "rgba(0,0,0,0)"] }, { duration: ms, fill: "forwards" });
+    setTimeout(() => el.remove(), calm.matches ? 90 : ms - 10);
+  }
+  if (from && from.isConnected && from !== document.body && !from.matches("input, textarea")) from.focus({ preventScroll: true });
+}
+const hide = (el, frames, ms, easing) => { if (calm.matches) frames = { opacity: [1, 0] }; el.animate(frames, { duration: ms, easing, fill: "forwards" }); };
+
+// A small menu next to what was pressed. items: [label, fn, {sub, on}], "-" for a line, or {title} / {info}.
+function popup(at, items, faces) {
+  const r = at.getBoundingClientRect(), typing = document.activeElement?.matches("input, textarea");
+  const menu = h("div", { class: "pop", role: "menu", tabindex: "-1" }, items.filter(Boolean).map((it) => {
+    if (it === "-") return h("hr");
+    if (it.title) return h("h3", {}, it.title);
+    if (it.info) return h("p", {}, it.info);
+    const [label, fn, { sub, on } = {}] = it;
+    return keepFocus(h("button", { role: on === undefined ? "menuitem" : "menuitemradio", "aria-checked": on === undefined ? null : String(on), onclick: () => { closeLayer(); fn(); } }, h("span", { dir: "auto" }, label, sub && h("small", {}, sub)), on && icon("check")));
+  }));
+  const both = h("div", { tabindex: "-1" }, faces, menu);
+  const leave = () => {
+    hide(menu, { opacity: [1, 0] }, 200); hide(menu, { scale: [1, 0.8] }, 250, EASE.exit);
+    if (faces) { hide(faces, { scale: [1, 0.8], opacity: [1, 0] }, 200); }
+    return 200;
+  };
+  raise(both, { from: at, anchored: true, keep: typing, leave });
+  const css = getComputedStyle(document.documentElement), lo = (parseFloat(css.getPropertyValue("--st")) || 0) + 8, hi = innerHeight - (parseFloat(css.getPropertyValue("--sb")) || 0) - 8;
+  menu.style.maxHeight = hi - lo - (faces ? 60 : 0) + "px";
+  const mw = menu.offsetWidth, mh = menu.offsetHeight, end = r.left + r.width / 2 > innerWidth / 2;
+  const x = (w) => Math.max(10, Math.min(innerWidth - w - 10, end ? r.right - w : r.left));
+  let up = 0;
+  if (faces) {
+    // Reactions sit above the message, the menu below it; both stay on screen.
+    let y = Math.max(lo, r.top - 60);
+    let my = r.bottom + 8;
+    if (my + mh > hi) my = hi - mh;
+    if (y + 60 > my) y = my - 60;
+    faces.style.left = x(faces.offsetWidth) + "px"; faces.style.top = y + "px"; menu.style.top = my + "px";
+    faces.style.transformOrigin = `${end ? "right" : "left"} bottom`;
+    play(faces, { scale: [0.8, 1] }, 300, EASE.settle); play(faces, { opacity: [0, 1] }, 200);
+  } else {
+    const below = r.bottom + 4;
+    up = below + mh > hi && r.top - mh - 4 >= lo ? 1 : 0;
+    menu.style.top = Math.max(lo, up ? r.top - mh - 4 : Math.min(below, hi - mh)) + "px";
+  }
+  menu.style.left = x(mw) + "px";
+  menu.style.transformOrigin = `${end ? "right" : "left"} ${up ? "bottom" : "top"}`;
+  play(menu, { opacity: [0, 1] }, 200); play(menu, { scale: [0.8, 1] }, 350, EASE.settle);
 }
 
-function chatSheet(c) {
+function dialog(title, body, actions) {
+  const box = h("div", { class: "box", role: "dialog", "aria-modal": "true", "aria-label": title, tabindex: "-1" }, h("h3", {}, title), body,
+    h("div", { class: "acts" }, actions.map(([label, fn, cls]) => h("button", { class: cls, onclick: () => { if (fn() !== false) closeLayer(); } }, label))));
+  raise(box, { leave: () => { hide(box, { translate: ["0 0", "0 32px"] }, 300, EASE.settle); hide(box, { opacity: [1, 0] }, 100); return 150; } });
+  play(box, { translate: ["0 32px", "0 0"] }, 300, EASE.settle); play(box, { opacity: [0, 1] }, 150);
+}
+
+function sheet(title, ...kids) {
+  const pane = h("div", { class: "pane", role: "dialog", "aria-modal": "true", "aria-label": title, tabindex: "-1" }, h("h3", {}, title), kids), far = `0 ${Math.round(innerHeight * 0.2)}px`;
+  raise(pane, { leave: () => { hide(pane, { translate: ["0 0", far], opacity: [1, 0] }, 150); return 150; } });
+  play(pane, { translate: [far, "0 0"], opacity: [0, 1] }, 150, EASE.settle);
+}
+
+function viewer(src, name) {
+  const el = h("div", { class: "photo", role: "dialog", "aria-modal": "true", "aria-label": name, tabindex: "-1", onclick: () => closeLayer() }, h("img", { src, alt: name }), iconButton("back", "Close photo", () => closeLayer()));
+  raise(el, { leave: () => { hide(el, { opacity: [1, 0] }, 150); return 150; } });
+  play(el, { opacity: [0, 1] }, 150);
+}
+
+function messageMenu(m, at) {
+  if (m.status === "sending") { held = false; return; }
+  const c = chatOf(m.chatId), mine = m.reactions.find((r) => r.mine)?.emoji, canReact = c && c.category === "personal" && !c.readOnly && m.status !== "failed";
+  at.classList.add("lit");
+  popup(at, [
+    c && c.protocol === "rcs" && !c.readOnly && m.status !== "failed" && ["Reply", () => { open.replyTo = m; page.sync(); $("msg")?.focus(); }],
+    m.text && ["Copy text", () => copy(m.text)], "-",
+    { info: `${m.fromMe ? "Sent" : "Received"} ${dayName(m.time).replace(/^(To|Yester)day$/, (d) => d.toLowerCase())} at ${clock(m.time)} by ${m.protocol.toUpperCase()}` },
+  ], canReact && h("div", { class: "faces", role: "group", "aria-label": "React" }, REACTIONS.map((e) => keepFocus(h("button", { class: e === mine ? "mine" : "", "aria-label": `React with ${e}`, "aria-pressed": String(e === mine), onclick: () => react(m, e, e === mine) }, e)))));
+  const leave = upper.leave;
+  upper.leave = () => { at.classList.remove("lit"); return leave(); };
+}
+
+function chatMenu(c, at) {
   const biz = c.category !== "personal";
-  sheet("",
-    callable(c) && act("Call", () => call(c)),
-    act(c.muted ? "Turn alerts back on" : "Mute alerts from this chat", () => setMuted([c.id], !c.muted)),
-    act("Add to a tab", () => tabSheet([c.id])),
-    !biz && act("Colour and background", () => lookSheet(c)),
-    !c.group && c.address && act(biz ? "Copy sender name" : "Copy number", () => copy(c.address)),
-    c.group && h("p", {}, c.people.map((p) => `${p.name} (${p.number})`).join(", ")));
+  popup(at, [
+    [c.muted ? "Turn alerts back on" : "Mute alerts", () => setMuted([c.id], !c.muted)],
+    ["Add to a tab", () => tabSheet([c.id])],
+    !biz && ["Colour and background", () => lookSheet(c)],
+    !c.group && c.address && [biz ? "Copy sender name" : "Copy number", () => copy(c.address)],
+    c.group && "-", c.group && { info: c.people.map((p) => `${p.name} (${p.number})`).join(", ") },
+  ]);
 }
+
+const tabName = (value, enter) => h("input", { id: "tab", value, placeholder: "Tab name, like Family", "aria-label": "Tab name", maxlength: "24", autocomplete: "off", enterkeyhint: "done", onkeydown: (e) => { if (e.key === "Enter") enter(); } });
 
 // Adds chats to the user's own tabs, or with no chats just makes a new tab.
 function tabSheet(ids) {
   let cats = state.settings.categories.map((x) => ({ ...x, chats: [...x.chats] }));
   const save = () => saveSettings({ categories: cats });
   const list = h("div");
-  const draw = () => list.replaceChildren(...(ids.length ? cats.map((x) => {
-    const on = ids.every((id) => x.chats.includes(id));
-    return h("button", { class: "set tight", role: "switch", "aria-checked": String(on), onclick: () => { x.chats = on ? x.chats.filter((id) => !ids.includes(id)) : [...new Set([...x.chats, ...ids])]; save(); draw(); } }, h("span", {}, x.name), h("i", { class: "sw" }));
-  }) : []));
+  const draw = () => patch(list, ids.length ? cats.map((x) => ({ key: x.id, sig: x.name, make: () => {
+    const b = h("button", { class: "set", role: "switch", "aria-checked": String(ids.every((id) => x.chats.includes(id))), onclick: () => {
+      const on = b.getAttribute("aria-checked") === "true";
+      x.chats = on ? x.chats.filter((id) => !ids.includes(id)) : [...new Set([...x.chats, ...ids])];
+      b.setAttribute("aria-checked", String(!on)); save();
+    } }, h("span", {}, x.name), h("i", { class: "sw" }));
+    return b;
+  } })) : []);
   const add = () => {
     const name = box.value.trim();
-    if (!name) { box.focus(); return; }
-    if (cats.length >= 20) { toast("20 tabs is the most you can have"); return; }
+    if (!name) { box.focus(); return false; }
+    if (cats.length >= 20) { toast("20 tabs is the most you can have"); return false; }
     const fresh = { id: [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, "0")).join(""), name, chats: [...ids] };
     cats.push(fresh);
-    save().then((ok) => { if (ok && !ids.length) { closeLayer(); filter.kind = "own:" + fresh.id; render(); } });
-    box.value = ""; draw();
+    save().then((ok) => { if (ok && !ids.length && !page) inbox.choose("own:" + fresh.id, filter.sim); });
+    if (ids.length) { box.value = ""; draw(); }
   };
-  const box = h("input", { id: "tab", placeholder: "New tab name, like Family", "aria-label": "New tab name", maxlength: "24", onkeydown: (e) => { if (e.key === "Enter") add(); } });
-  sheet("", h("h3", {}, ids.length > 1 ? `Add ${ids.length} chats to` : ids.length ? "Add to" : "New tab"), list,
-    h("div", { class: "addrow" }, box, h("button", { class: "mini", onclick: add }, "Add")),
-    ids.length > 0 && h("button", { class: "big", onclick: () => { closeLayer(); picked.clear(); render(); } }, "Done"));
+  const box = tabName("", () => { if (add() !== false && !ids.length) closeLayer(); });
+  if (!ids.length) { dialog("New tab", h("div", { class: "line-in field" }, box), [["Cancel", () => {}], ["Add", add, "yes"]]); box.focus(); return; }
   draw();
-  if (!ids.length) box.focus();
+  sheet(ids.length > 1 ? `Add ${ids.length} chats to` : "Add to", list, h("div", { class: "line-in field" }, box, h("button", { class: "mini", onclick: add }, "Add")),
+    h("button", { class: "btn", onclick: () => { closeLayer(); picked.clear(); inbox.sync(); } }, "Done"));
 }
 
 const COLORS = [["", "Same as SIM"], ["teal", "Teal"], ["rust", "Rust"], ["blue", "Blue"], ["plum", "Plum"], ["rose", "Rose"], ["olive", "Olive"], ["slate", "Slate"]];
@@ -678,99 +1083,133 @@ function lookSheet(c) {
   const now = { color: "", back: "", ...state.settings.looks[c.id] };
   const body = h("div");
   const set = (k, v) => { now[k] = v; draw(); saveSettings({ looks: { ...state.settings.looks, [c.id]: { ...now } } }); };
-  const draw = () => body.replaceChildren(
-    h("div", { class: `try ${simClass(c.simId)} ${now.color ? "c-" + now.color : ""} ${now.back ? "b-" + now.back : ""}`, "aria-hidden": "true" }, h("div", { class: "bub" }, "How does this look?"), h("div", { class: "msg me" }, h("div", { class: "bub" }, "Better, I think"))),
-    h("div", { class: "chips" }, COLORS.map(([k, label]) => h("button", { class: `chip ${simClass(c.simId)} ${k ? "c-" + k : ""}`, "aria-label": label, "aria-pressed": String(now.color === k), onclick: () => set("color", k) }, k ? now.color === k && icon("check") : "SIM"))),
-    h("div", { class: "chips" }, BACKS.map(([k, label]) => h("button", { class: `tile ${k ? "b-" + k : ""}`, "aria-pressed": String(now.back === k), onclick: () => set("back", k) }, h("span", {}, label)))));
+  const draw = () => {
+    const at = document.activeElement?.dataset?.look;
+    body.replaceChildren(
+      h("div", { class: `try ${simClass(c.simId)} ${now.color ? "c-" + now.color : ""} ${now.back ? "b-" + now.back : ""}`, "aria-hidden": "true" }, h("div", { class: "msg first last" }, h("div", { class: "bub" }, "How does this look?")), h("div", { class: "msg me first last" }, h("div", { class: "bub" }, "Better, I think"))),
+      h("div", { class: "chips" }, COLORS.map(([k, label]) => h("button", { class: `chip ${simClass(c.simId)} ${k ? "c-" + k : ""}`, "data-look": "c" + k, "aria-label": label, "aria-pressed": String(now.color === k), onclick: () => set("color", k) }, k ? now.color === k && icon("check") : "SIM"))),
+      h("div", { class: "chips" }, BACKS.map(([k, label]) => h("button", { class: `tile ${k ? "b-" + k : ""}`, "data-look": "b" + k, "aria-pressed": String(now.back === k), onclick: () => set("back", k) }, h("span", {}, label)))));
+    if (at) body.querySelector(`[data-look="${at}"]`)?.focus({ preventScroll: true });
+  };
   draw();
-  sheet("", h("h3", {}, "Colour and background"), body, h("button", { class: "big", onclick: closeLayer }, "Done"));
+  sheet("Colour and background", body, h("button", { class: "btn", onclick: () => closeLayer() }, "Done"));
 }
 
-function simSheet(c) {
-  sheet("", h("p", {}, "Send this chat's texts from"), sims().map((s) => act(`${s.carrier}${s.number ? " · " + s.number : ""}`, () => { open.sim = s.id; render(); $("msg")?.focus(); })));
+function simMenu(c, at) {
+  popup(at, [{ title: "Send this chat's texts from" }, ...sims().map((s) => [s.carrier, () => { open.sim = s.id; page.sync(); }, { sub: s.number, on: s.id === (open.sim || c.simId) }])]);
 }
 
 // ---- new chat ----
 
 function newChat() {
-  const names = h("div");
+  const to = [], names = h("div"), chips = h("div", { class: "to" }), title = h("span", { class: "bar-title clip", role: "heading", "aria-level": "1" });
+  const who = h("input", { id: "who", "aria-label": "Name or phone number", autocomplete: "off", oninput: () => list() });
+  const group = h("input", { id: "gname", placeholder: "Group name", "aria-label": "Group name", autocomplete: "off" }), groupLine = h("div", { class: "line-in field" }, group);
+  const go = h("button", { class: "btn" }), foot = h("div", { class: "foot" }, go);
   const list = () => {
-    const q = view.text.trim().toLowerCase(), digits = q.replace(/[^\d+]/g, "");
-    const out = [];
-    if (/^\+?\d{3,15}$/.test(digits) && !/[a-z]/i.test(q)) out.push(person({ name: view.text.trim(), number: digits }, "Use this number"));
-    if (contacts === null) out.push(h("div", { class: "empty" }, "Loading contacts…"));
+    const text = who.value.trim(), q = text.toLowerCase(), digits = q.replace(/[^\d+]/g, ""), out = [];
+    const person = (x, sub) => ({ key: x.number + (sub || ""), sig: x.name, make: () => h("button", { class: "row", onclick: () => { if (!to.some((t) => t.number === x.number)) to.push(x); who.value = ""; draw(); } },
+      h("div", { class: "slot" }, h("div", { class: "face", "aria-hidden": "true" }, portrait({ name: x.name }))), h("div", { class: "mid" }, h("div", { class: "name", dir: "auto" }, x.name), h("div", { class: "prev clip" }, sub || x.number))) });
+    const say = (a, b) => ({ key: "~say", sig: a + b, make: () => h("div", { class: "empty" }, b ? [h("b", {}, a), b] : a) });
+    if (/^\+?\d{3,15}$/.test(digits) && !/[a-z]/i.test(q)) out.push(person({ name: text, number: digits }, "Use this number"));
+    if (contacts === null) out.push(say("Loading contacts…", ""));
     else {
-      const hits = contacts.filter((x) => !q || x.name.toLowerCase().includes(q) || (digits && x.number.replace(/[^\d+]/g, "").includes(digits)));
-      out.push(...hits.slice(0, 200).map((x) => person(x)));
-      if (!out.length) out.push(h("div", { class: "empty" }, h("b", {}, "No matches"), "Type a full phone number to use it."));
+      const hits = contacts.filter((x) => !to.some((t) => t.number === x.number) && (!q || x.name.toLowerCase().includes(q) || (digits && x.number.replace(/[^\d+]/g, "").includes(digits))));
+      const seen = new Set();
+      out.push(...hits.filter((x) => !seen.has(x.number) && seen.add(x.number)).slice(0, 200).map((x) => person(x)));
+      if (!out.length) out.push(say(q || !to.length ? "No matches" : "Everyone's added", "Type a full phone number to use it."));
     }
-    names.replaceChildren(...out);
+    patch(names, out);
   };
-  const person = (x, sub) => h("button", { class: "row", onclick: () => { if (!view.to.some((t) => t.number === x.number)) view.to.push(x); view.text = ""; render(); } },
-    h("div", { class: "face", "aria-hidden": "true" }, portrait({ name: x.name })), h("div", { class: "body" }, h("div", { class: "name" }, x.name), h("div", { class: "text" }, sub || x.number)));
-  if (contacts === null) api("GET", "/api/contacts").then((r) => { contacts = r; if (view.name === "new") list(); }, (e) => { contacts = []; list(); complain("Couldn't load contacts")(e); });
-  list();
-  const start = async (e) => {
-    e.target.disabled = true;
+  const draw = () => {
+    title.textContent = to.length > 1 ? "New group" : "New chat";
+    who.placeholder = to.length ? "Add another person" : "Name or phone number";
+    chips.hidden = foot.hidden = !to.length; groupLine.hidden = to.length < 2;
+    go.textContent = to.length > 1 ? "Start group" : "Start chat";
+    patch(chips, to.map((t) => ({ key: t.number, sig: t.name, make: () => h("button", { "aria-label": `Remove ${t.name}`, onclick: () => { to.splice(to.indexOf(t), 1); draw(); } }, h("span", { class: "clip", dir: "auto" }, t.name), icon("close")) })));
+    list();
+  };
+  const self = { name: "new", foot, sync() {}, el: h("div", { class: "page" }, h("div", { class: "new" },
+    h("div", { class: "topbar" }, h("div", { class: "pill" }, iconButton("back", "Back", () => show(null))), title),
+    chips, h("div", { class: "line-in field" }, who), groupLine, h("div", { class: "scroll" }, names), foot)) };
+  go.addEventListener("click", async () => {
+    go.disabled = true;
     try {
-      const r = await api("POST", "/api/chats", { numbers: view.to.map((t) => t.number), name: view.to.length > 1 ? $("gname").value : "" });
+      const r = await api("POST", "/api/chats", { numbers: to.map((t) => t.number), name: to.length > 1 ? group.value : "" });
       for (let i = 0; i < 20 && !chatOf(r.id); i++) await new Promise((ok) => setTimeout(ok, 50));
-      openChat(r.id);
-    } catch (err) { e.target.disabled = false; complain("Couldn't start the chat")(err); }
-  };
-  return h("div", { class: "view" },
-    h("div", { class: "bar" }, iconButton("back", "Back", () => go({ name: "inbox" })), h("div", { class: "who" }, h("b", {}, view.to.length > 1 ? "New group" : "New chat"))),
-    view.to.length > 0 && h("div", { class: "to" }, view.to.map((t) => h("button", { "aria-label": `Remove ${t.name}`, onclick: () => { view.to = view.to.filter((x) => x !== t); render(); } }, t.name + "  ×"))),
-    h("div", { class: "find" }, h("input", { id: "who", placeholder: view.to.length ? "Add another person" : "Name or phone number", value: view.text, "aria-label": "Name or phone number", autocomplete: "off", oninput: (e) => { view.text = e.target.value; list(); } })),
-    view.to.length > 1 && h("div", { class: "find" }, h("input", { id: "gname", placeholder: "Group name", "aria-label": "Group name", value: view.group || "", oninput: (e) => { view.group = e.target.value; } })),
-    h("div", { class: "scroll" }, names),
-    view.to.length > 0 && h("div", { class: "write" }, h("button", { class: "big", onclick: start }, view.to.length > 1 ? "Start group" : "Start chat")));
+      if (page === self) openChat(r.id);
+    } catch (err) { complain("Couldn't start the chat")(err); }
+    go.disabled = false;
+  });
+  if (contacts === null) api("GET", "/api/contacts").then((r) => { contacts = r; list(); }, (e) => { contacts = []; list(); complain("Couldn't load contacts")(e); });
+  draw();
+  return self;
 }
 
 // ---- settings ----
 
-// Resolves to true once saved, so nothing claims success when it failed.
-const saveSettings = (change) => api("PUT", "/api/settings", { ...state.settings, ...change }).then(() => true, (e) => { complain("Couldn't save")(e); return false; });
+// Shows the change at once, and puts it back if it can't be saved. Resolves to true once saved.
+function saveSettings(change) {
+  const before = state.settings;
+  state.settings = { ...before, ...change };
+  render();
+  return api("PUT", "/api/settings", state.settings).then(() => true, (e) => { state.settings = before; render(); complain("Couldn't save")(e); return false; });
+}
 
-function settingsView() {
-  const s = state.settings;
-  const toggle = (key, label, sub) => h("button", { class: "set", role: "switch", "aria-checked": String(s[key]), onclick: () => saveSettings({ [key]: !s[key] }) }, h("span", {}, label, h("small", {}, sub)), h("i", { class: "sw" }));
+const SWIPES = [["read", "Mark read"], ["mute", "Mute"], ["call", "Call"], ["none", "Nothing"]];
+const THEMES = [["system", "Same as phone"], ["light", "Light"], ["dark", "Dark"]];
+
+function settingsPage() {
+  const s = () => state.settings, live = []; // live: things to refresh when settings change
   const line = (label, sub, fn) => h(fn ? "button" : "div", { class: "set", onclick: fn }, h("span", {}, label, sub && h("small", {}, sub)));
-  const mock = (kind, label) => h("button", { onclick: () => api("POST", `/api/mock/${kind}`).then(() => toast("Done"), complain("Didn't work")) }, label);
-  return h("div", { class: "view" },
-    h("div", { class: "bar" }, iconButton("back", "Back", () => go({ name: "inbox" })), h("div", { class: "who" }, h("b", {}, "Settings"))),
-    h("div", { class: "scroll" }, h("div", { class: "page" },
-      h("h2", {}, "Promotions"),
-      toggle("mutePromos", "Mute promotional senders", "No alerts from senders ending in -P"),
-      toggle("hidePromos", "Keep promotions out of All", "They stay in the Promotions tab"),
-      native && [h("h2", {}, "Alerts"),
-        line("OneInbox alerts", "Sound, vibration and what shows on the lock screen", () => native.notificationSettings()),
-        line("Turn off Google Messages alerts", "Otherwise you'll get two for every message", () => native.messagesNotificationSettings()),
-        native.batteryOk() ? line("Background use is allowed", "OneInbox can stay connected") : line("Allow background use", "Without this, Android may delay new messages", () => native.batterySettings())],
-      h("h2", {}, "Swiping a chat"),
-      [["swipeRight", "Swipe right"], ["swipeLeft", "Swipe left"]].map(([key, label]) => h("div", { class: "choice" }, h("span", {}, label),
-        h("div", { class: "pick", role: "group", "aria-label": label }, [["read", "Mark read"], ["mute", "Mute"], ["call", "Call"], ["none", "Nothing"]].map(([k, name]) => h("button", { "aria-pressed": String(s[key] === k), onclick: () => saveSettings({ [key]: k }) }, name))))),
-      h("h2", {}, "Your tabs"),
-      s.categories.map((x) => line(x.name, `${x.chats.length} ${x.chats.length === 1 ? "chat" : "chats"}`, () => editTab(x))),
-      h("button", { class: "set", onclick: () => tabSheet([]) }, h("span", {}, "Add a tab")),
-      h("h2", {}, "Message text size"),
-      h("div", { class: "size" }, h("input", { id: "size", type: "range", min: "80", max: "160", step: "5", value: String(s.textSize), "aria-label": "Message text size",
-        oninput: (e) => { document.documentElement.style.setProperty("--t", String(e.target.value / 100)); e.target.nextSibling.textContent = e.target.value + "%"; }, onchange: (e) => saveSettings({ textSize: Number(e.target.value) }) }), h("output", {}, s.textSize + "%")),
-      h("div", { class: "msg sample" }, h("div", { class: "bub" }, "Messages will be this size")),
-      h("h2", {}, "Look"),
-      h("div", { class: "pick", role: "group", "aria-label": "Theme" }, [["system", "Same as phone"], ["light", "Light"], ["dark", "Dark"]].map(([k, label]) => h("button", { "aria-pressed": String(s.theme === k), onclick: () => saveSettings({ theme: k }) }, label))),
-      h("h2", {}, "SIMs"),
-      sims().length ? sims().map((x) => line(x.carrier, [x.number, x.rcs ? "RCS on" : "SMS only"].filter(Boolean).join(" · "))) : line("No SIM details yet"),
-      state.mode === "mock" && [h("h2", {}, "Try it out"), h("div", { class: "pick" }, mock("promo", "Promotion arrives"), mock("otp", "Bank code arrives"), mock("personal", "Friend texts"), mock("group", "Group message"), mock("offline", "Phone goes offline"), mock("online", "Phone comes back"))],
-      h("h2", {}, "Account"), line(state.account),
-      h("button", { class: "big danger", onclick: () => sheet("", h("p", {}, "This unpairs OneInbox and deletes its saved sign-in. Your messages stay in Google Messages."), act("Sign out", () => { view = { name: "inbox" }; api("POST", "/api/signout").catch(complain("Couldn't sign out")); }), act("Cancel", () => {})) }, "Sign out"))));
+  const group = (title, ...kids) => [title && h("h2", {}, title), h("div", { class: "group" }, kids)];
+  const toggle = (key, label, sub) => {
+    const b = h("button", { class: "set", role: "switch", onclick: () => saveSettings({ [key]: !s()[key] }) }, h("span", {}, label, h("small", {}, sub)), h("i", { class: "sw" }));
+    live.push(() => b.setAttribute("aria-checked", String(!!s()[key])));
+    return b;
+  };
+  const choice = (key, label, options) => {
+    const now = h("small", { class: "now" });
+    const b = h("button", { class: "set", "aria-haspopup": "menu", onclick: () => popup(now, options.map(([k, name]) => [name, () => saveSettings({ [key]: k }), { on: s()[key] === k }])) }, h("span", {}, label, now));
+    live.push(() => { now.textContent = options.find(([k]) => k === s()[key])[1]; });
+    return b;
+  };
+  const drawn = (fn) => { const el = h("div"); live.push(() => patch(el, fn())); return el; };
+  const mock = (kind, label) => line(label, "", () => api("POST", `/api/mock/${kind}`).then(() => toast("Done"), complain("Didn't work")));
+
+  const out = h("output"), size = h("input", { id: "size", type: "range", min: "80", max: "160", step: "5", "aria-label": "Message text size",
+    oninput: () => { document.documentElement.style.setProperty("--t", String(size.value / 100)); out.textContent = size.value + "%"; }, onchange: () => saveSettings({ textSize: Number(size.value) }) });
+  live.push(() => { if (document.activeElement !== size || Number(size.value) === s().textSize) { size.value = String(s().textSize); out.textContent = s().textSize + "%"; } });
+
+  const body = h("div", { class: "sets" },
+    group("Promotions", toggle("mutePromos", "Mute promotional senders", "No alerts from senders ending in -P"), toggle("hidePromos", "Keep promotions out of All", "They stay in the Promotions tab")),
+    native && group("Alerts",
+      line("OneInbox alerts", "Sound, vibration and what shows on the lock screen", () => native.notificationSettings()),
+      line("Turn off Google Messages alerts", "Otherwise you'll get two for every message", () => native.messagesNotificationSettings()),
+      drawn(() => { const ok = native.batteryOk(); return [{ key: "b", sig: String(ok), make: () => (ok ? line("Background use is allowed", "OneInbox can stay connected") : line("Allow background use", "Without this, Android may delay new messages", () => native.batterySettings())) }]; })),
+    group("Swiping a chat", choice("swipeRight", "Swipe right", SWIPES), choice("swipeLeft", "Swipe left", SWIPES)),
+    group("Your tabs", drawn(() => s().categories.map((x) => ({ key: x.id, sig: JSON.stringify(x), make: () => line(x.name, `${x.chats.length} ${x.chats.length === 1 ? "chat" : "chats"}`, () => editTab(x)) }))), line("Add a tab", "", () => tabSheet([]))),
+    group("Message text size", h("div", { class: "size" }, size, out), h("div", { class: "sample msg first last" }, h("div", { class: "bub" }, "Messages will be this size"))),
+    group("Look", choice("theme", "Theme", THEMES)),
+    group("SIMs", drawn(() => (sims().length ? sims().map((x) => ({ key: x.id, sig: JSON.stringify(x), make: () => line(x.carrier, [x.number, x.rcs ? "RCS on" : "SMS only"].filter(Boolean).join(" · ")) })) : [{ key: "-", sig: "", make: () => line("No SIM details yet") }]))),
+    state.mode === "mock" && group("Try it out", mock("promo", "Promotion arrives"), mock("otp", "Bank code arrives"), mock("personal", "Friend texts"), mock("group", "Group message"), mock("offline", "Phone goes offline"), mock("online", "Phone comes back")),
+    group("Account", line(state.account), h("button", { class: "set bad", onclick: () => dialog("Sign out?", h("p", {}, "This unpairs OneInbox and deletes its saved sign-in. Your messages stay in Google Messages."),
+      [["Cancel", () => {}], ["Sign out", () => { api("POST", "/api/signout").catch(complain("Couldn't sign out")); }, "bad"]]) }, h("span", {}, "Sign out"))));
+  const head = heading(h("div", { class: "pill" }, iconButton("back", "Back", () => show(null))), null, body);
+  head.title("Settings");
+  const self = { name: "settings", head, el: h("div", { class: "page under" }, head.box), sync() { for (const fn of live) fn(); } };
+  self.sync();
+  requestAnimationFrame(head.follow);
+  return self;
 }
 
 function editTab(x) {
-  const box = h("input", { id: "tab", value: x.name, "aria-label": "Tab name", maxlength: "24" });
   const rest = () => state.settings.categories;
-  sheet("", h("h3", {}, "Edit tab"), h("div", { class: "addrow" }, box, h("button", { class: "mini", onclick: () => { const name = box.value.trim(); if (name) { closeLayer(); saveSettings({ categories: rest().map((c) => (c.id === x.id ? { ...c, name } : c)) }); } } }, "Save")),
-    act("Remove this tab", () => { const before = rest(); saveSettings({ categories: before.filter((c) => c.id !== x.id) }).then((ok) => ok && toast("Tab removed. Its chats are still in All.", "Undo", () => saveSettings({ categories: before }))); }));
+  const save = () => { const name = box.value.trim(); if (!name) { box.focus(); return false; } saveSettings({ categories: rest().map((c) => (c.id === x.id ? { ...c, name } : c)) }); };
+  const box = tabName(x.name, () => { if (save() !== false) closeLayer(); });
+  dialog("Edit tab", h("div", { class: "line-in field" }, box), [
+    ["Remove", () => { const before = rest(); saveSettings({ categories: before.filter((c) => c.id !== x.id) }).then((ok) => ok && toast("Tab removed. Its chats are still in All.", "Undo", () => saveSettings({ categories: before }))); }, "bad"],
+    ["Cancel", () => {}], ["Save", save, "yes"]]);
 }
 
 // ---- live updates ----
@@ -779,27 +1218,15 @@ function apply(ev) {
   if (ev.type === "state") {
     const before = state;
     state = ev.data;
-    if (before && before.mode !== state.mode) { view = { name: "inbox" }; filter = { sim: "", kind: "all", text: "", finding: false }; open = null; drafts = {}; picked.clear(); pictures.clear(); closeLayer(); }
-    if (view.name === "chat" || view.name === "new") { if (JSON.stringify(before?.sims) !== JSON.stringify(state.sims) || before?.status.code !== state.status.code || before?.settings.theme !== state.settings.theme || JSON.stringify(before?.settings.looks) !== JSON.stringify(state.settings.looks)) softRender(); }
-    else if (swiping) later = true;
-    else softRender();
+    if (before && before.mode !== state.mode) reset();
+    render();
   } else if (ev.type === "chats") {
-    const old = open && chatOf(open.id);
     chats = ev.data;
-    if (pendingOpen && chatOf(pendingOpen)) { const id = pendingOpen; pendingOpen = ""; openChat(id); return; }
-    if (view.name === "inbox" && state && state.mode) { if (swiping) later = true; else if (filter.finding) $("app").querySelector(".rows")?.replaceChildren(...rows()); else softRender(); }
-    const now = open && chatOf(open.id);
-    if (view.name === "chat" && old && now && (old.name !== now.name || old.simId !== now.simId || old.protocol !== now.protocol || old.readOnly !== now.readOnly)) softRender();
+    if (!state || !state.mode || !inbox) return;
+    inbox.sync();
+    if (page?.name === "chat") page.sync();
+    if (pendingOpen && chatOf(pendingOpen)) { const id = pendingOpen; pendingOpen = ""; openChat(id); }
   } else if (ev.type === "message") gotMessage(ev.data);
-}
-
-// Redraws without losing what's being typed or where the chat was scrolled to.
-function softRender() {
-  const f = document.activeElement, id = f && f.id, at = f && f.selectionStart, box = $("app").querySelector(".log")?.parentElement, top = box?.scrollTop;
-  const end = box && box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  render();
-  if (view.name === "chat" && box) queueMicrotask(() => { const b = $("app").querySelector(".log")?.parentElement; if (b) b.scrollTop = end ? b.scrollHeight : top; });
-  if (id && id !== "file" && $(id)) { $(id).focus(); try { $(id).setSelectionRange(at, at); } catch { /* not a text box */ } }
 }
 
 function gotMessage(m) {
@@ -807,7 +1234,7 @@ function gotMessage(m) {
   const i = open.messages.findIndex((x) => x.id === m.id || (m.tmpId && x.tmpId === m.tmpId));
   if (m.deleted) { if (i >= 0) open.messages.splice(i, 1); }
   else if (i >= 0) open.messages[i] = m;
-  else open.messages.push(m);
+  else { open.messages.push(m); if (m.time >= Math.max(...open.messages.map((x) => x.time))) open.arrived = m.tmpId || m.id; }
   open.messages.sort((a, b) => a.time - b.time);
   paint();
   if (!m.fromMe && !document.hidden) markRead(open.id);
@@ -835,6 +1262,10 @@ async function listen() {
   }
 }
 
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", softRender);
+tall = innerHeight; wide = innerWidth;
+if (native && native.insets) { const [a, b] = native.insets().split(",").map(Number); oneInboxInsets(a || 0, b || 0); } else measure();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", theme);
+// Times such as "Yesterday" move on while the app stays open.
+document.addEventListener("visibilitychange", () => { if (!document.hidden && inbox) inbox.sync(); });
 render();
 listen();
