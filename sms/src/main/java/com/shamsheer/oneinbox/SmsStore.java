@@ -323,7 +323,12 @@ final class SmsStore {
         Map<Integer, SubscriptionInfo> out = new LinkedHashMap<>();
         if (has(Manifest.permission.READ_PHONE_STATE)) {
             SubscriptionManager manager = context.getSystemService(SubscriptionManager.class);
-            List<SubscriptionInfo> current = manager == null ? null : manager.getActiveSubscriptionInfoList();
+            List<SubscriptionInfo> current;
+            try {
+                current = manager == null ? null : manager.getActiveSubscriptionInfoList();
+            } catch (SecurityException denied) {
+                return out;
+            }
             if (current != null) {
                 current.stream().sorted(java.util.Comparator.comparingInt(SubscriptionInfo::getSimSlotIndex))
                         .forEach(sim -> out.put(sim.getSubscriptionId(), sim));
