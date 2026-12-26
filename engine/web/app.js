@@ -4,7 +4,8 @@
 // screen is built once and then updated in place, so scrolling, typing and focus are never lost.
 
 const native = window.Native || null; // the Android side; missing in a desktop browser
-const token = native ? native.token() : new URLSearchParams(location.hash.slice(1)).get("token") || "";
+const smsOnly = typeof native?.requestSms === "function";
+const token = smsOnly ? "" : native ? native.token() : new URLSearchParams(location.hash.slice(1)).get("token") || "";
 const $ = (id) => document.getElementById(id);
 
 const KINDS = [
@@ -105,7 +106,22 @@ function patch(parent, items, onNew) {
   parent.kept = next;
 }
 
+let nextSmsRequest = 0;
+const smsRequests = new Map();
+window.oneInboxSmsResult = (id, result) => {
+  const done = smsRequests.get(id);
+  if (!done) return;
+  smsRequests.delete(id);
+  if (result.error) done.reject(new Error(result.error));
+  else done.resolve(result.data);
+};
+
 async function api(method, path, body) {
+  if (smsOnly) return new Promise((resolve, reject) => {
+    const id = ++nextSmsRequest;
+    smsRequests.set(id, { resolve, reject });
+    native.requestSms(id, method, path, body ? JSON.stringify(body) : "");
+  });
   const headers = { "X-OneInbox-Token": token };
   let payload = body;
   if (body && !(body instanceof FormData)) { payload = JSON.stringify(body); headers["Content-Type"] = "application/json"; }
@@ -242,10 +258,14 @@ window.oneInboxBack = () => {
   if (filter.kind !== "all" || filter.sim) { inbox.choose("all", ""); return true; }
   return false;
 };
-window.oneInboxOpen = (id) => { if (state && state.mode && chats.length) openChat(id); else pendingOpen = id; };
+window.oneInboxOpen = (id) => { if (state && state.mode && chatOf(id)) openChat(id); else pendingOpen = id; };
 window.oneInboxPaused = (paused) => {
   api("POST", "/api/active", { chatId: paused || !open ? "" : open.id }).catch(() => {});
-  if (!paused) { api("POST", "/api/wake").catch(() => {}); if (open) markRead(open.id); if (page?.name === "settings") page.sync(); }
+  if (!paused) {
+    if (smsOnly) window.oneInboxSmsRefresh(); else api("POST", "/api/wake").catch(() => {});
+    if (open) markRead(open.id);
+    if (page?.name === "settings") page.sync();
+  }
 };
 // Room for the status bar and navigation bar, in dp.
 window.oneInboxInsets = (top, bottom) => {
@@ -296,10 +316,19 @@ function reset() {
 function render() {
   theme();
   if (!state) return;
-  if (!state.mode) { $("app").replaceChildren(state.status.code === "pairing" ? pairing() : welcome()); return; }
+  if (!state.mode) { $("app").replaceChildren(smsOnly ? smsWelcome() : state.status.code === "pairing" ? pairing() : welcome()); return; }
   if (!inbox) { inbox = makeInbox(); $("app").replaceChildren(inbox.el); }
   inbox.sync();
   if (page) page.sync();
+}
+
+function smsWelcome() {
+  return h("div", { class: "page" }, h("div", { class: "scroll" }, h("div", { class: "hello" },
+    h("div", { class: "top" }, h("h1", {}, "OneInbox SMS"),
+      h("p", {}, "Read and send ordinary texts from both SIMs. Google Messages can stay your default app."),
+      h("p", {}, "Allow SMS access to open your inbox. SIM and contact permissions add labels and names.")),
+    h("button", { class: "btn", onclick: () => native.smsPermissions() }, "Allow SMS access"),
+    h("button", { class: "btn alt", onclick: () => native.appSettings() }, "Open app settings"))));
 }
 
 function welcome() {
@@ -606,7 +635,12 @@ function openChat(id) {
   loadMessages();
   markRead(id);
 }
-const markRead = (id) => api("POST", `/api/chats/${encodeURIComponent(id)}/read`).catch(() => {});
+const markRead = (id) => api("POST", `/api/chats/${encodeURIComponent(id)}/read`).then(() => {
+  if (smsOnly && chatOf(id)?.unread) {
+    chatOf(id).unread = false;
+    inbox?.sync();
+  }
+}).catch(() => {});
 
 async function loadMessages(older) {
   const at = open;
@@ -677,10 +711,11 @@ function chatPage(first) {
       }
       const n = statusNote();
       if (note.textContent !== (n ? n.textContent : "")) note.replaceChildren(...(n ? [n] : []));
-      const f = JSON.stringify([c.readOnly || biz, c.protocol]);
+      const closed = c.readOnly || (biz && !smsOnly);
+      const f = JSON.stringify([closed, c.protocol]);
       if (f !== footSig) {
         footSig = f;
-        footParts = c.readOnly || biz ? null : composer(id);
+        footParts = closed ? null : composer(id);
         foot.replaceChildren(...(footParts ? footParts.els : [h("div", { class: "closed" }, "You can't reply to this sender.")]));
       }
       footParts?.sync(c);
@@ -840,7 +875,7 @@ function composer(id) {
   const send = keepFocus(h("button", { class: "go", "aria-label": "Send", onclick: () => submit(id) }, icon("send")));
   const extra = h("div"), via = h("div");
   let extraFor = null, viaFor = "";
-  const ready = () => !!box.value.trim() || !!open?.file;
+  const ready = () => (!smsOnly || !open?.sending) && (!!box.value.trim() || !!open?.file);
   const fit = () => {
     box.style.height = "auto"; box.style.height = Math.max(38, box.scrollHeight) + "px";
     if (send.disabled === ready()) { send.disabled = !ready(); if (ready()) play(send, { scale: [0.6, 1], opacity: [0, 1] }, 200, EASE.reveal); }
@@ -850,16 +885,16 @@ function composer(id) {
   requestAnimationFrame(fit);
   const strip = (title, text, label, fn, pic) => h("div", { class: "extra" }, pic, h("div", {}, h("b", {}, title), h("div", { class: "clip", dir: "auto" }, text)), keepFocus(iconButton("close", label, fn)));
   return {
-    els: [via, extra, h("div", { class: "in" }, keepFocus(h("button", { class: "clip-on", "aria-label": "Add a photo or file", onclick: () => $("file").click() }, icon("clip"))), h("div", { class: "field" }, box), send)],
+    els: [via, extra, h("div", { class: "in" }, !smsOnly && keepFocus(h("button", { class: "clip-on", "aria-label": "Add a photo or file", onclick: () => $("file").click() }, icon("clip"))), h("div", { class: "field" }, box), send)],
     fit,
     sync(c) {
       box.placeholder = c.protocol === "rcs" ? "RCS message" : "Text message";
       // RCS belongs to one SIM, so only SMS chats can switch.
-      const chosen = simOf(open.sim || c.simId), can = sims().length > 1 && c.protocol === "sms" && chosen, sig = can ? chosen.id + chosen.carrier : "";
+      const chosen = simOf(open.sim || c.simId), can = sims().length > 1 && c.protocol === "sms" && (chosen || smsOnly), sig = can ? (chosen ? chosen.id + chosen.carrier : "choose") : "";
       foot(chosen);
       if (sig !== viaFor) {
         viaFor = sig;
-        via.replaceChildren(...(can ? [keepFocus(h("button", { class: "via", onclick: (e) => simMenu(chatOf(id) || c, e.currentTarget) }, simIcon(chosen.id), h("span", {}, "Sending on ", h("b", {}, chosen.carrier)), icon("turn", "turn")))] : []));
+        via.replaceChildren(...(can ? [keepFocus(h("button", { class: "via", onclick: (e) => simMenu(chatOf(id) || c, e.currentTarget) }, chosen && simIcon(chosen.id), chosen ? h("span", {}, "Sending on ", h("b", {}, chosen.carrier)) : h("span", {}, "Choose a SIM"), icon("turn", "turn")))] : []));
       }
       const now = open.replyTo || open.file;
       if (now !== extraFor || (open.replyTo && open.file)) {
@@ -886,6 +921,7 @@ $("file").addEventListener("change", (e) => {
 function submit(id) {
   const c = chatOf(id), text = $("msg").value;
   if (!c || (!text.trim() && !open.file)) return;
+  if (smsOnly) { sendSms(c, text); return; }
   const tmpId = crypto.randomUUID ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const form = new FormData();
   form.append("tmpId", tmpId);
@@ -905,6 +941,31 @@ function submit(id) {
   page.sync();
   $("msg").focus();
   deliver(c.id, m, form);
+}
+
+async function sendSms(c, text) {
+  const at = open, box = $("msg");
+  if (!text.trim() || at.sending) return;
+  if (!state.canSend) { native.smsPermissions(); return; }
+  at.sending = true;
+  page.sync();
+  try {
+    const sent = await api("POST", "/api/chats/" + encodeURIComponent(c.id) + "/send", { text, sim: at.sim });
+    if (open === at) {
+      if (box.value === text) {
+        box.value = drafts[c.id] = "";
+        box.dispatchEvent(new Event("input"));
+      }
+      if (sent.chatId !== c.id) pendingOpen = sent.chatId;
+    }
+    toast("SMS queued");
+    window.oneInboxSmsRefresh();
+  } catch (error) {
+    complain("SMS not sent")(error);
+  } finally {
+    at.sending = false;
+    if (open === at) page.sync();
+  }
 }
 
 function deliver(chatId, m, form) {
@@ -1026,7 +1087,7 @@ function viewer(src, name) {
 
 function messageMenu(m, at) {
   if (m.status === "sending") { held = false; return; }
-  const c = chatOf(m.chatId), mine = m.reactions.find((r) => r.mine)?.emoji, canReact = c && c.category === "personal" && !c.readOnly && m.status !== "failed";
+  const c = chatOf(m.chatId), mine = m.reactions.find((r) => r.mine)?.emoji, canReact = !smsOnly && c && c.category === "personal" && !c.readOnly && m.status !== "failed";
   at.classList.add("lit");
   popup(at, [
     c && c.protocol === "rcs" && !c.readOnly && m.status !== "failed" && ["Reply", () => { open.replyTo = m; page.sync(); $("msg")?.focus(); }],
@@ -1110,7 +1171,7 @@ function newChat() {
   const go = h("button", { class: "btn" }), foot = h("div", { class: "foot" }, go);
   const list = () => {
     const text = who.value.trim(), q = text.toLowerCase(), digits = q.replace(/[^\d+]/g, ""), out = [];
-    const person = (x, sub) => ({ key: x.number + (sub || ""), sig: x.name, make: () => h("button", { class: "row", onclick: () => { if (!to.some((t) => t.number === x.number)) to.push(x); who.value = ""; draw(); } },
+    const person = (x, sub) => ({ key: x.number + (sub || ""), sig: x.name, make: () => h("button", { class: "row", onclick: () => { if (smsOnly) to.splice(0, to.length, x); else if (!to.some((t) => t.number === x.number)) to.push(x); who.value = ""; draw(); } },
       h("div", { class: "slot" }, h("div", { class: "face", "aria-hidden": "true" }, portrait({ name: x.name }))), h("div", { class: "mid" }, h("div", { class: "name", dir: "auto" }, x.name), h("div", { class: "prev clip" }, sub || x.number))) });
     const say = (a, b) => ({ key: "~say", sig: a + b, make: () => h("div", { class: "empty" }, b ? [h("b", {}, a), b] : a) });
     if (/^\+?\d{3,15}$/.test(digits) && !/[a-z]/i.test(q)) out.push(person({ name: text, number: digits }, "Use this number"));
@@ -1125,7 +1186,7 @@ function newChat() {
   };
   const draw = () => {
     title.textContent = to.length > 1 ? "New group" : "New chat";
-    who.placeholder = to.length ? "Add another person" : "Name or phone number";
+    who.placeholder = to.length ? (smsOnly ? "Change recipient" : "Add another person") : "Name or phone number";
     chips.hidden = foot.hidden = !to.length; groupLine.hidden = to.length < 2;
     go.textContent = to.length > 1 ? "Start group" : "Start chat";
     patch(chips, to.map((t) => ({ key: t.number, sig: t.name, make: () => h("button", { "aria-label": `Remove ${t.name}`, onclick: () => { to.splice(to.indexOf(t), 1); draw(); } }, h("span", { class: "clip", dir: "auto" }, t.name), icon("close")) })));
@@ -1137,7 +1198,11 @@ function newChat() {
   go.addEventListener("click", async () => {
     go.disabled = true;
     try {
-      const r = await api("POST", "/api/chats", { numbers: to.map((t) => t.number), name: to.length > 1 ? group.value : "" });
+      const r = await api("POST", "/api/chats", { numbers: to.map((t) => t.number), name: to.length > 1 ? group.value : "", ...(smsOnly ? { sim: filter.sim } : {}) });
+      if (smsOnly) {
+        if (smsRefreshing) await smsRefreshing;
+        await refreshSms();
+      }
       for (let i = 0; i < 20 && !chatOf(r.id); i++) await new Promise((ok) => setTimeout(ok, 50));
       if (page === self) openChat(r.id);
     } catch (err) { complain("Couldn't start the chat")(err); }
@@ -1155,7 +1220,10 @@ function saveSettings(change) {
   const before = state.settings;
   state.settings = { ...before, ...change };
   render();
-  return api("PUT", "/api/settings", state.settings).then(() => true, (e) => { state.settings = before; render(); complain("Couldn't save")(e); return false; });
+  return api("PUT", "/api/settings", state.settings).then(() => {
+    if (smsOnly) window.oneInboxSmsRefresh();
+    return true;
+  }, (e) => { state.settings = before; render(); complain("Couldn't save")(e); return false; });
 }
 
 const SWIPES = [["read", "Mark read"], ["mute", "Mute"], ["call", "Call"], ["none", "Nothing"]];
@@ -1185,7 +1253,10 @@ function settingsPage() {
 
   const body = h("div", { class: "sets" },
     group("Promotions", toggle("mutePromos", "Mute promotional senders", "No alerts from senders ending in -P"), toggle("hidePromos", "Keep promotions out of All", "They stay in the Promotions tab")),
-    native && group("Alerts",
+    smsOnly && group("On this phone",
+      line("SMS permissions", "Manage SMS, SIM and contact access", () => native.smsPermissions()),
+      line("OneInbox alerts", "Sound, vibration and lock screen", () => native.notificationSettings())),
+    native && !smsOnly && group("Alerts",
       line("OneInbox alerts", "Sound, vibration and what shows on the lock screen", () => native.notificationSettings()),
       line("Turn off Google Messages alerts", "Otherwise you'll get two for every message", () => native.messagesNotificationSettings()),
       drawn(() => { const ok = native.batteryOk(); return [{ key: "b", sig: String(ok), make: () => (ok ? line("Background use is allowed", "OneInbox can stay connected") : line("Allow background use", "Without this, Android may delay new messages", () => native.batterySettings())) }]; })),
@@ -1195,7 +1266,7 @@ function settingsPage() {
     group("Look", choice("theme", "Theme", THEMES)),
     group("SIMs", drawn(() => (sims().length ? sims().map((x) => ({ key: x.id, sig: JSON.stringify(x), make: () => line(x.carrier, [x.number, x.rcs ? "RCS on" : "SMS only"].filter(Boolean).join(" · ")) })) : [{ key: "-", sig: "", make: () => line("No SIM details yet") }]))),
     state.mode === "mock" && group("Try it out", mock("promo", "Promotion arrives"), mock("otp", "Bank code arrives"), mock("personal", "Friend texts"), mock("group", "Group message"), mock("offline", "Phone goes offline"), mock("online", "Phone comes back")),
-    group("Account", line(state.account), h("button", { class: "set bad", onclick: () => dialog("Sign out?", h("p", {}, "This unpairs OneInbox and deletes its saved sign-in. Your messages stay in Google Messages."),
+    !smsOnly && group("Account", line(state.account), h("button", { class: "set bad", onclick: () => dialog("Sign out?", h("p", {}, "This unpairs OneInbox and deletes its saved sign-in. Your messages stay in Google Messages."),
       [["Cancel", () => {}], ["Sign out", () => { api("POST", "/api/signout").catch(complain("Couldn't sign out")); }, "bad"]]) }, h("span", {}, "Sign out"))));
   const head = heading(h("div", { class: "pill" }, iconButton("back", "Back", () => show(null))), null, body);
   head.title("Settings");
@@ -1221,6 +1292,7 @@ function apply(ev) {
     const before = state;
     state = ev.data;
     if (before && before.mode !== state.mode) reset();
+    if (smsOnly && filter.sim && !simOf(filter.sim)) filter.sim = "";
     render();
   } else if (ev.type === "chats") {
     chats = ev.data;
@@ -1241,6 +1313,43 @@ function gotMessage(m) {
   paint();
   if (!m.fromMe && !document.hidden) markRead(open.id);
 }
+
+let smsRefreshTimer;
+let smsRefreshing = null;
+async function refreshSms() {
+  if (smsRefreshing) return smsRefreshing;
+  smsRefreshing = (async () => {
+    const snapshot = await api("GET", "/api/sms/snapshot");
+    apply({ type: "state", data: snapshot.state });
+    apply({ type: "chats", data: snapshot.chats });
+    if (open && !open.loading) {
+      const chat = chatOf(open.id);
+      if (chat?.unread && !document.hidden) markRead(open.id);
+      loadMessages(false);
+    }
+  })();
+  try {
+    await smsRefreshing;
+  } finally {
+    smsRefreshing = null;
+  }
+}
+
+window.oneInboxSmsRefresh = () => {
+  clearTimeout(smsRefreshTimer);
+  smsRefreshTimer = setTimeout(async () => {
+    if (smsRefreshing) {
+      window.oneInboxSmsRefresh();
+      return;
+    }
+    try {
+      await refreshSms();
+    } catch (error) {
+      if (!state) $("app").replaceChildren(h("div", { class: "empty" }, h("b", {}, "Couldn't open the SMS inbox"), error.message));
+      else complain("Couldn't refresh SMS")(error);
+    }
+  }, 140);
+};
 
 async function listen() {
   for (let wait = 500, again = false; ; wait = Math.min(wait * 2, 10000)) {
@@ -1270,4 +1379,4 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", theme);
 // Times such as "Yesterday" move on while the app stays open.
 document.addEventListener("visibilitychange", () => { if (!document.hidden && inbox) inbox.sync(); });
 render();
-listen();
+if (smsOnly) window.oneInboxSmsRefresh(); else listen();

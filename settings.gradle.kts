@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "OneInbox"
-include(":app")
+include(":app", ":sms")

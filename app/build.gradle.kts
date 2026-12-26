@@ -58,6 +58,10 @@ android {
         }
     }
 
+    sourceSets.named("main") {
+        java.srcDir(rootProject.file("shared/android/java"))
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

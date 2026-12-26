@@ -2,6 +2,8 @@
 
 **Abandoned for now.** I'll pick this up again if I find a supported way to pair OneInbox with Google Messages.
 
+This branch also builds [OneInbox SMS](sms/README.md), a separate Android app that reads the phone's SMS inbox.
+
 I built OneInbox for my own dual-SIM phone, with one Indian SIM and one US SIM. The idea was to put SMS and RCS chats from both numbers in one inbox and keep Indian promotional senders out of the way.
 
 In India, business senders end in a letter that says what they are: `-P` promotional, `-S` service, `-T` transactional, `-G` government. Google Messages doesn't sort by it, and its SIM filter is hidden in search. OneInbox has a tab for each kind, a SIM switch that is always on screen, and mutes `-P` senders by default.
