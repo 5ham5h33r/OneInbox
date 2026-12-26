@@ -1,0 +1,12 @@
+.gradle/
+.idea/
+build/
+local.properties
+*.apk
+__pycache__/
+
+# private: the signing key and its password
+signing/
+
+# built by engine/build.bat
+app/src/main/jniLibs/
